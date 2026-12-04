@@ -2,8 +2,8 @@
 // in BFS order, and Phase 2 resolves e-classes cheapest-first, stopping as soon as all root
 // e-classes are resolved (instead of resolving every reachable e-class).
 //
-// It uses the same engineering improvements as the optimized A* extractors (see
-// `a_star_optimizations.md`), so that comparisons with them are not skewed by implementation:
+// It uses the same engineering improvements as the A* extractors (see `optimizations.md`),
+// so that comparisons with them are not skewed by implementation:
 // - #2.1: Delay-counter `node_delay: FxHashMap<u32, u32>` (no per-node `FxHashSet` child
 //         deduplication; evaluates `node_cost` once when `delay` reaches 0 so non-additive cost
 //         functions are supported directly).
@@ -22,9 +22,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::common::{node_cost, BucketQueue, EqcStatus};
 use super::*;
 
-pub struct UniformCostSearchOptimizedExtractor;
+pub struct UniformCostSearchExtractor;
 
-impl Extractor for UniformCostSearchOptimizedExtractor {
+impl Extractor for UniformCostSearchExtractor {
     fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
         let mut eqc_state: FxHashMap<&ClassId, EqcStatus> = Default::default();
         let mut node_delay: FxHashMap<u32, u32> = Default::default();

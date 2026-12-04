@@ -72,11 +72,9 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
-            "uniform-cost-search-optimized",
+            "uniform-cost-search",
             ExtractorDetail {
-                extractor:
-                    extract::uniform_cost_search_optimized::UniformCostSearchOptimizedExtractor
-                        .boxed(),
+                extractor: extract::uniform_cost_search::UniformCostSearchExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
                 single_root_only: false,
@@ -92,30 +90,9 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
-            "a-star-two-phase-optimized",
-            ExtractorDetail {
-                extractor: extract::a_star_two_phase_optimized::TwoPhaseAStarOptimizedExtractor
-                    .boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-                single_root_only: true,
-            },
-        ),
-        (
             "a-star-interleaved",
             ExtractorDetail {
                 extractor: extract::a_star_interleaved::InterleavedAStarExtractor.boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-                single_root_only: true,
-            },
-        ),
-        (
-            "a-star-interleaved-optimized",
-            ExtractorDetail {
-                extractor:
-                    extract::a_star_interleaved_optimized::InterleavedAStarOptimizedExtractor
-                        .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
                 single_root_only: true,

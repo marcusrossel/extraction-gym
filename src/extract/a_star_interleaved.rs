@@ -1,154 +1,62 @@
 use std::mem;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
-use super::common::PrioQueue;
+use super::common::{node_cost, BucketQueue, EqcStatus};
 use super::*;
 
-// The kinds of action scheduled by the queue: visiting an e-node, and assigning an e-node to its
-// e-class.
-#[derive(PartialEq, Eq)]
-enum ActionTag {
-    Visit,
-    Assign,
-}
-
-// An action scheduled by the queue. The e-class of its e-node is not stored, as it is looked up
-// when the action is dequeued (see `InterleavedAStarExt::run`).
-#[derive(PartialEq, Eq)]
-struct Action<'a> {
-    tag: ActionTag,
-    node: &'a NodeId,
-}
-
-// The state associated with an e-node over the course of the extraction. As an e-node's bottom-up
-// cost only becomes known once all of its child e-classes have been assigned a minimal e-node, the
-// two states are mutually exclusive and can therefore share a single map.
-enum NodeState {
-    // The number of child e-classes which have not yet been assigned a minimal e-node.
-    Delay(usize),
-    // The bottom-up cost of the e-node, which is set when its assignment-action is enqueued.
-    Resolved(Cost),
-}
-
-impl NodeState {
-    fn cost(&self) -> Cost {
-        match self {
-            NodeState::Resolved(cost) => *cost,
-            NodeState::Delay(_) => panic!("Accessed the cost of an unresolved e-node."),
-        }
-    }
-}
-
-// Whether an e-class has been resolved yet. As an e-class' parents are only needed at the very
-// moment at which it is assigned a minimal e-node, the two states are mutually exclusive.
-enum EqcStatus<'a> {
-    // The e-nodes which have this e-class as a child, which are accumulated while the e-class is
-    // unresolved.
-    Parents(Vec<&'a NodeId>),
-    // The bottom-up cost of the e-class' minimal e-node, which is set when the e-class is assigned
-    // one.
-    Resolved(Cost),
-}
-
-impl<'a> EqcStatus<'a> {
-    fn cost(&self) -> Cost {
-        match self {
-            EqcStatus::Resolved(cost) => *cost,
-            EqcStatus::Parents(_) => panic!("Accessed the cost of an unresolved e-class."),
-        }
-    }
-
-    fn parents_mut(&mut self) -> &mut Vec<&'a NodeId> {
-        match self {
-            EqcStatus::Parents(parents) => parents,
-            EqcStatus::Resolved(_) => panic!("Accessed the parents of a resolved e-class."),
-        }
-    }
+// An action scheduled by the queue, carrying a dense `u32` index into `egraph.nodes`: visiting an
+// e-node, or assigning an e-node to its e-class. Assignments carry their exact `bottom_up_cost`
+// directly so leaves and ready branch e-nodes never need to write or read a `Resolved` entry in
+// `node_delay`. The e-class of the e-node is not stored, as it is looked up when the action is
+// dequeued (see `InterleavedAStarExt::run`).
+enum Action {
+    Visit(u32),
+    Assign(u32, Cost),
 }
 
 // The state associated with a reached e-class over the course of the extraction. Keeping both parts
 // in a single record means that everything about an e-class can be looked up at once.
-struct EqcState<'a> {
+struct EqcState {
     // The top-down cost by which the e-class was reached. This is set when the e-class' visit is
     // enqueued, and never changes afterwards.
     td_cost: Cost,
-    status: EqcStatus<'a>,
+    status: EqcStatus,
 }
 
 struct InterleavedAStarExt<'a> {
     egraph: &'a EGraph,
-    queue: PrioQueue<Action<'a>, Cost>,
-    node_state: FxHashMap<&'a NodeId, NodeState>,
-    eqc_state: FxHashMap<&'a ClassId, EqcState<'a>>,
+    queue: BucketQueue<Action>,
+    // For each visited e-node which is still waiting for child e-classes to be resolved, the number
+    // of *child occurrences* (not distinct child e-classes) which are unresolved. This stays
+    // consistent because an e-node is recorded as a parent once per child occurrence as well (see
+    // `visit_node`), so resolving a child e-class decrements the delay once for each time that
+    // e-class was counted.
+    node_delay: FxHashMap<u32, u32>,
+    eqc_state: FxHashMap<&'a ClassId, EqcState>,
     eqc_min: IndexMap<ClassId, NodeId>,
-}
-
-// Like `ExtractionResult::node_sum_cost`.
-fn node_cost(egraph: &EGraph, node: &NodeId, child_costs: &[Cost]) -> Cost {
-    egraph[node].cost + child_costs.iter().sum::<Cost>()
-}
-
-// The costs of the minimal e-nodes of `node`'s child e-classes, which requires all of them to be
-// resolved. This is a free function, so that it can be called while `InterleavedAStarExt::node_state` is
-// mutably borrowed.
-fn node_child_costs<'a>(
-    egraph: &'a EGraph,
-    eqc_state: &FxHashMap<&'a ClassId, EqcState<'a>>,
-    node: &'a NodeId,
-) -> Vec<Cost> {
-    egraph[node]
-        .children
-        .iter()
-        .map(|child| eqc_state[egraph.nid_to_cid(child)].status.cost())
-        .collect()
 }
 
 impl<'a> InterleavedAStarExt<'a> {
     fn new(egraph: &'a EGraph) -> InterleavedAStarExt<'a> {
         InterleavedAStarExt {
             egraph,
-            queue: PrioQueue::new(),
-            node_state: Default::default(),
+            queue: BucketQueue::new(),
+            node_delay: Default::default(),
             eqc_state: Default::default(),
             eqc_min: Default::default(),
         }
     }
 
-    fn set_node_delay(&mut self, node: &'a NodeId, delay: usize) {
-        self.node_state.insert(node, NodeState::Delay(delay));
+    fn enqueue(&mut self, action: Action, cost: Cost) {
+        self.queue.push(cost, action);
     }
 
-    fn dequeue(&mut self) -> Option<Action<'a>> {
-        self.queue.pop().map(|(action, _)| action)
+    fn dequeue(&mut self) -> Option<Action> {
+        self.queue.pop()
     }
 
-    fn enqueue(&mut self, action: Action<'a>, merit: Cost) {
-        self.queue.insert(action, merit);
-    }
-
-    fn enqueue_visit_node(&mut self, node: &'a NodeId, td_cost: Cost) {
-        let top_down_cost = td_cost + self.egraph[node].cost;
-        let action = Action {
-            tag: ActionTag::Visit,
-            node,
-        };
-        self.enqueue(action, top_down_cost);
-    }
-
-    fn enqueue_assignment(&mut self, node: &'a NodeId, td_cost: Cost, child_costs: Vec<Cost>) {
-        let bottom_up_cost = node_cost(self.egraph, node, &child_costs);
-        self.node_state
-            .insert(node, NodeState::Resolved(bottom_up_cost));
-        let merit = td_cost + bottom_up_cost;
-        let action = Action {
-            tag: ActionTag::Assign,
-            node,
-        };
-        self.enqueue(action, merit);
-    }
-
-    fn enqueue_visit_eqc(&mut self, eqc: &'a ClassId, td_cost: Cost, parents: Vec<&'a NodeId>) {
+    fn enqueue_visit_eqc(&mut self, eqc: &'a ClassId, td_cost: Cost, parents: Vec<u32>) {
         self.eqc_state.insert(
             eqc,
             EqcState {
@@ -157,7 +65,9 @@ impl<'a> InterleavedAStarExt<'a> {
             },
         );
         let egraph = self.egraph;
-        for node in &egraph.classes()[eqc].nodes {
+        for node_id in &egraph.classes()[eqc].nodes {
+            let (idx, _, node) = egraph.nodes.get_full(node_id).unwrap();
+            let node_idx = idx as u32;
             // Visiting a leaf does nothing but enqueue its assignment-action, so we enqueue that
             // directly and never enqueue a visit-action for a leaf in the first place. This is not
             // just a shortcut, but needed for correctness: a visit-action is enqueued at the
@@ -166,92 +76,86 @@ impl<'a> InterleavedAStarExt<'a> {
             // A visit-action for such a leaf could come after the assignment-action of a costlier
             // e-node of the same e-class, which would then be assigned instead. (With the additive
             // cost used here, a leaf's margin is its cost, but other cost functions need not be.)
-            if egraph[node].children.is_empty() {
-                self.enqueue_assignment(node, td_cost, vec![]);
+            if node.children.is_empty() {
+                let leaf_cost = node_cost(egraph, node, |_| unreachable!());
+                self.enqueue(Action::Assign(node_idx, leaf_cost), td_cost + leaf_cost);
             } else {
-                self.enqueue_visit_node(node, td_cost);
+                self.enqueue(Action::Visit(node_idx), td_cost + node.cost);
             }
         }
     }
 
-    // Visits `node`, whose e-class is reached at the given top-down cost.
-    fn visit_node(&mut self, node: &'a NodeId, td_cost: Cost) {
+    // Visits `node`, whose e-class is reached at `td_cost`.
+    fn visit_node(&mut self, node: u32, n: &'a Node, td_cost: Cost) {
         let egraph = self.egraph;
-        let mut delayed_eqcs: FxHashSet<&'a ClassId> = FxHashSet::default();
-        let node_td_cost = td_cost + egraph[node].cost;
-        for child in &egraph[node].children {
+        let node_td_cost = td_cost + n.cost;
+        let mut delay = 0u32;
+
+        // A child e-class which occurs multiple times is handled once per occurrence: `node` is
+        // recorded as its parent and counted in the delay each time. The two must stay in step for
+        // the delay count to be correct (see `node_delay`). No e-class becomes resolved during this
+        // loop, so a child e-class is either skipped for all of its occurrences or counted for all
+        // of them.
+        for child in &n.children {
             let child = egraph.nid_to_cid(child);
-            // It is important that we do not register the same e-class as delayed multiple times,
-            // as this would break the delay count.
-            if delayed_eqcs.contains(child) {
-                continue;
-            }
             match self.eqc_state.get_mut(child) {
-                // (1) If the child e-class is already resolved, there's nothing to do (its cost is
-                //     fetched after the loop, if needed).
-                Some(EqcState {
-                    status: EqcStatus::Resolved(_),
-                    ..
-                }) => continue,
-                // (2) If it is not resolved, record `node` as its parent - reaching it with `node`
-                //     as its only parent, if it has not been reached yet - and register it as
-                //     delayed (the node delay is set after the loop).
-                Some(state) => state.status.parents_mut().push(node),
-                None => self.enqueue_visit_eqc(child, node_td_cost, vec![node]),
+                Some(state) => match &mut state.status {
+                    // (1) If the child e-class is already resolved, there's nothing to do (its cost
+                    //     is fetched after the loop, if needed).
+                    EqcStatus::Resolved(_) => {}
+                    // (2) If it is not resolved, record `node` as its parent - reaching it with
+                    //     `node` as its only parent, if it has not been reached yet - and count it
+                    //     in the delay.
+                    EqcStatus::Parents(parents) => {
+                        parents.push(node);
+                        delay += 1;
+                    }
+                },
+                None => {
+                    self.enqueue_visit_eqc(child, node_td_cost, vec![node]);
+                    delay += 1;
+                }
             }
-            delayed_eqcs.insert(child);
         }
-        if delayed_eqcs.is_empty() {
+
+        if delay == 0 {
             // If all of `node`'s children are resolved, we can add an assignment-action for it
             // immediately.
-            let child_costs = node_child_costs(self.egraph, &self.eqc_state, node);
-            self.enqueue_assignment(node, td_cost, child_costs);
+            let bottom_up_cost =
+                node_cost(egraph, n, |cid| self.eqc_state[cid].status.resolved_cost());
+            self.enqueue(
+                Action::Assign(node, bottom_up_cost),
+                td_cost + bottom_up_cost,
+            );
         } else {
-            self.set_node_delay(node, delayed_eqcs.len());
+            self.node_delay.insert(node, delay);
         }
     }
 
     // Notifies the parents of a just-resolved e-class that one of their child e-classes has been
-    // resolved: a parent which was only waiting for this one e-class is now fully resolved itself
-    // and gets an assignment-action enqueued, and any other parent merely has its delay decremented.
-    fn update_parents(&mut self, parents: Vec<&'a NodeId>) {
-        let egraph = self.egraph;
-        // The remaining fields are destructured, so that the borrow checker sees the accesses to
-        // the maps below as disjoint. This allows `node_state` to be updated in place, while the
-        // other maps are being read.
-        let Self {
-            queue,
-            node_state,
-            eqc_state,
-            ..
-        } = self;
+    // resolved: a parent whose delay reaches zero is now fully resolved itself and gets an
+    // assignment-action enqueued, and any other parent merely has its delay decremented.
+    fn update_parents(&mut self, parents: Vec<u32>) {
         for parent in parents {
-            let state = node_state.get_mut(parent).expect(BAD_PATH);
-            match state {
-                NodeState::Delay(1) => {
-                    // If the parent's e-class has already been resolved (by another of its
-                    // e-nodes), the parent cannot become its minimal e-node, so there's no need to
-                    // enqueue an assignment-action for it. Its state then simply stays at
-                    // `Delay(1)`, as it is never looked at again.
-                    let parent_eqc_state = &eqc_state[egraph.nid_to_cid(parent)];
-                    if let EqcStatus::Resolved(_) = parent_eqc_state.status {
-                        continue;
-                    }
-                    let top_down_cost = parent_eqc_state.td_cost;
-                    let child_costs = node_child_costs(egraph, eqc_state, parent);
-                    let bottom_up_cost = node_cost(egraph, parent, &child_costs);
-                    let merit = top_down_cost + bottom_up_cost;
-                    *state = NodeState::Resolved(bottom_up_cost);
-                    queue.insert(
-                        Action {
-                            tag: ActionTag::Assign,
-                            node: parent,
-                        },
-                        merit,
-                    );
+            let delay = self.node_delay.get_mut(&parent).expect(BAD_PATH);
+            *delay -= 1;
+            if *delay == 0 {
+                let (_, parent_node) = self.egraph.nodes.get_index(parent as usize).unwrap();
+                let parent_eqc_state = &self.eqc_state[&parent_node.eclass];
+                // If the parent's e-class has already been resolved (by another of its e-nodes),
+                // the parent cannot become its minimal e-node, so there's no need to enqueue an
+                // assignment-action for it. Its delay then simply stays at 0, as it is never looked
+                // at again.
+                if let EqcStatus::Resolved(_) = parent_eqc_state.status {
+                    continue;
                 }
-                NodeState::Delay(delay) if *delay > 1 => *delay -= 1,
-                _ => panic!("{}", BAD_PATH),
+                let bottom_up_cost = node_cost(self.egraph, parent_node, |cid| {
+                    self.eqc_state[cid].status.resolved_cost()
+                });
+                self.enqueue(
+                    Action::Assign(parent, bottom_up_cost),
+                    parent_eqc_state.td_cost + bottom_up_cost,
+                );
             }
         }
     }
@@ -260,8 +164,13 @@ impl<'a> InterleavedAStarExt<'a> {
         let egraph = self.egraph;
         let zero = NotNan::new(0.0).unwrap();
         self.enqueue_visit_eqc(target, zero, Vec::new());
-        while let Some(Action { tag, node }) = self.dequeue() {
-            let eqc = egraph.nid_to_cid(node);
+
+        while let Some(action) = self.dequeue() {
+            let node = match action {
+                Action::Visit(node) | Action::Assign(node, _) => node,
+            };
+            let (nid, n) = egraph.nodes.get_index(node as usize).unwrap();
+            let eqc = &n.eclass;
             // Every e-class with an e-node in the queue has been reached, and so has a state.
             let state = self.eqc_state.get_mut(eqc).expect(BAD_PATH);
             // If `node`'s e-class has already been resolved (by another of its e-nodes), `node`
@@ -270,27 +179,27 @@ impl<'a> InterleavedAStarExt<'a> {
             // the minimality of an assignment only depends on the visits of e-nodes of
             // *unresolved* e-classes. It does mean that `td_cost` is not necessarily the cost of
             // the cheapest path to an e-class, as that path may run through an e-node skipped
-            // here. Taking the parents out of the status is what marks the e-class as resolved, so
-            // an e-class which already has the `Resolved` status has been assigned a minimal e-node
-            // before. Thus, no separate map is needed to detect this.
-            let parents = match &mut state.status {
-                EqcStatus::Resolved(_) => continue,
-                EqcStatus::Parents(parents) => parents,
-            };
-            match tag {
-                // Only branch nodes get visit-actions (see `enqueue_visit_eqc`).
-                ActionTag::Visit => {
+            // here. Replacing the parents by the cost in the status is what marks the e-class as
+            // resolved, so an e-class which already has the `Resolved` status has been assigned a
+            // minimal e-node before. Thus, no separate map is needed to detect this.
+            if matches!(state.status, EqcStatus::Resolved(_)) {
+                continue;
+            }
+            match action {
+                // Only branch e-nodes get visit-actions (see `enqueue_visit_eqc`).
+                Action::Visit(node) => {
                     let td_cost = state.td_cost;
-                    self.visit_node(node, td_cost);
+                    self.visit_node(node, n, td_cost);
                 }
-                ActionTag::Assign => {
-                    let parents = mem::take(parents);
-                    state.status = EqcStatus::Resolved(self.node_state[node].cost());
-                    self.eqc_min.insert(eqc.clone(), node.clone());
+                Action::Assign(_, resolved_cost) => {
+                    let prev = mem::replace(&mut state.status, EqcStatus::Resolved(resolved_cost));
+                    self.eqc_min.insert(eqc.clone(), nid.clone());
                     if eqc == target {
                         break;
                     }
-                    self.update_parents(parents);
+                    if let EqcStatus::Parents(parents) = prev {
+                        self.update_parents(parents);
+                    }
                 }
             }
         }

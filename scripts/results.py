@@ -20,11 +20,9 @@ TREE_EXTRACTORS: tuple[str, ...] = (
     "egg-worklist",
     "faster-bottom-up",
     "prio-queue",
-    "uniform-cost-search-optimized",
+    "uniform-cost-search",
     "a-star-two-phase",
-    "a-star-two-phase-optimized",
     "a-star-interleaved",
-    "a-star-interleaved-optimized",
 )
 
 STRUCTURE_FEATURES: dict[str, str] = {

@@ -86,20 +86,27 @@ impl<T> BucketQueue<T> {
     }
 }
 
-/// Evaluates the bottom-up cost of `node` given a lookup for its child e-class costs.
-/// Centralized here so all optimized extractors share a single cost-function hook.
+/// Evaluates the bottom-up cost of `node` given the costs of its children, in child order.
+/// Centralized here so that the A*, UCS and egg-worklist extractors share a single cost-function
+/// hook.
+#[inline]
+pub(crate) fn node_cost_from(node: &Node, child_costs: impl Iterator<Item = Cost>) -> Cost {
+    node.cost + child_costs.sum::<Cost>()
+}
+
+/// [`node_cost_from`], with each child's cost looked up by its e-class.
 #[inline]
 pub(crate) fn node_cost(
     egraph: &EGraph,
     node: &Node,
     mut child_cost: impl FnMut(&ClassId) -> Cost,
 ) -> Cost {
-    node.cost
-        + node
-            .children
+    node_cost_from(
+        node,
+        node.children
             .iter()
-            .map(|c| child_cost(egraph.nid_to_cid(c)))
-            .sum::<Cost>()
+            .map(|c| child_cost(egraph.nid_to_cid(c))),
+    )
 }
 
 /// Whether an e-class has been resolved yet. As an e-class' parents are only needed at the moment
