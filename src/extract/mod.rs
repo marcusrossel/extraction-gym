@@ -3,12 +3,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
 
 pub use crate::*;
+pub use egraph::*;
 
 pub mod a_star_interleaved;
 pub mod a_star_two_phase;
 pub mod bottom_up;
 pub(crate) mod common;
 pub mod egg_worklist;
+mod egraph;
 pub mod faster_bottom_up;
 pub mod faster_greedy_dag;
 #[cfg(feature = "ilp-cbc")]
@@ -18,13 +20,14 @@ pub mod greedy_dag;
 #[cfg(feature = "ilp-cbc")]
 pub mod ilp_cbc;
 pub mod prio_queue;
+pub(crate) mod serialized;
 pub mod uniform_cost_search;
 
 // Allowance for floating point values to be considered equal
 pub const EPSILON_ALLOWANCE: f64 = 0.00001;
 
 pub trait Extractor: Sync {
-    fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult;
+    fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult;
 
     fn boxed(self) -> Box<dyn Extractor>
     where
@@ -34,40 +37,11 @@ pub trait Extractor: Sync {
     }
 }
 
-pub trait MapGet<K, V> {
-    fn get(&self, key: &K) -> Option<&V>;
-}
-
-impl<K, V> MapGet<K, V> for HashMap<K, V>
-where
-    K: Eq + std::hash::Hash,
-{
-    fn get(&self, key: &K) -> Option<&V> {
-        HashMap::get(self, key)
-    }
-}
-
-impl<K, V> MapGet<K, V> for FxHashMap<K, V>
-where
-    K: Eq + std::hash::Hash,
-{
-    fn get(&self, key: &K) -> Option<&V> {
-        FxHashMap::get(self, key)
-    }
-}
-
-impl<K, V> MapGet<K, V> for IndexMap<K, V>
-where
-    K: Eq + std::hash::Hash,
-{
-    fn get(&self, key: &K) -> Option<&V> {
-        IndexMap::get(self, key)
-    }
-}
-
+/// The e-node chosen for each e-class. Extractors only need to choose e-nodes for the e-classes
+/// reachable from the roots, so this is a sparse map rather than an array over all e-classes.
 #[derive(Default, Clone)]
 pub struct ExtractionResult {
-    pub choices: IndexMap<ClassId, NodeId>,
+    pub choices: FxHashMap<ClassIdx, NodeIdx>,
 }
 
 #[derive(Clone, Copy)]
@@ -77,49 +51,43 @@ enum Status {
 }
 
 impl ExtractionResult {
-    pub fn check(&self, egraph: &EGraph) {
+    pub fn check(&self, egraph: &EGraph, roots: &[ClassIdx]) {
         // should be a root
-        assert!(!egraph.root_eclasses.is_empty());
+        assert!(!roots.is_empty());
 
         // All roots should be selected.
-        for cid in egraph.root_eclasses.iter() {
-            assert!(self.choices.contains_key(cid));
+        for root in roots {
+            assert!(self.choices.contains_key(root));
         }
 
         // No cycles
-        assert!(self.find_cycles(egraph, &egraph.root_eclasses).is_empty());
+        assert!(self.find_cycles(egraph, roots).is_empty());
 
         // Nodes should match the class they are selected into.
-        for (cid, nid) in &self.choices {
-            let node = &egraph[nid];
-            assert!(node.eclass == *cid);
+        for (&class, &node) in &self.choices {
+            assert!(egraph.class_of(node) == class);
         }
 
         // All the nodes the roots depend upon should be selected.
-        let mut todo: Vec<ClassId> = egraph.root_eclasses.to_vec();
-        let mut visited: FxHashSet<ClassId> = Default::default();
-        while let Some(cid) = todo.pop() {
-            if !visited.insert(cid.clone()) {
+        let mut todo: Vec<ClassIdx> = roots.to_vec();
+        let mut visited: FxHashSet<ClassIdx> = Default::default();
+        while let Some(class) = todo.pop() {
+            if !visited.insert(class) {
                 continue;
             }
-            assert!(self.choices.contains_key(&cid));
-
-            for child in &egraph[&self.choices[&cid]].children {
-                todo.push(egraph.nid_to_cid(child).clone());
-            }
+            assert!(self.choices.contains_key(&class));
+            todo.extend_from_slice(egraph.children(self.choices[&class]));
         }
     }
 
-    pub fn choose(&mut self, class_id: ClassId, node_id: NodeId) {
-        self.choices.insert(class_id, node_id);
+    pub fn choose(&mut self, class: ClassIdx, node: NodeIdx) {
+        self.choices.insert(class, node);
     }
 
-    pub fn find_cycles(&self, egraph: &EGraph, roots: &[ClassId]) -> Vec<ClassId> {
-        // let mut status = vec![Status::Todo; egraph.classes().len()];
-        let mut status = IndexMap::<ClassId, Status>::default();
+    pub fn find_cycles(&self, egraph: &EGraph, roots: &[ClassIdx]) -> Vec<ClassIdx> {
+        let mut status = FxHashMap::<ClassIdx, Status>::default();
         let mut cycles = vec![];
-        for root in roots {
-            // let root_index = egraph.classes().get_index_of(root).unwrap();
+        for &root in roots {
             self.cycle_dfs(egraph, root, &mut status, &mut cycles)
         }
         cycles
@@ -128,84 +96,60 @@ impl ExtractionResult {
     fn cycle_dfs(
         &self,
         egraph: &EGraph,
-        class_id: &ClassId,
-        status: &mut IndexMap<ClassId, Status>,
-        cycles: &mut Vec<ClassId>,
+        class: ClassIdx,
+        status: &mut FxHashMap<ClassIdx, Status>,
+        cycles: &mut Vec<ClassIdx>,
     ) {
-        match status.get(class_id).cloned() {
+        match status.get(&class).cloned() {
             Some(Status::Done) => (),
-            Some(Status::Doing) => cycles.push(class_id.clone()),
+            Some(Status::Doing) => cycles.push(class),
             None => {
-                status.insert(class_id.clone(), Status::Doing);
-                let node_id = &self.choices[class_id];
-                let node = &egraph[node_id];
-                for child in &node.children {
-                    let child_cid = egraph.nid_to_cid(child);
-                    self.cycle_dfs(egraph, child_cid, status, cycles)
+                status.insert(class, Status::Doing);
+                for &child in egraph.children(self.choices[&class]) {
+                    self.cycle_dfs(egraph, child, status, cycles)
                 }
-                status.insert(class_id.clone(), Status::Done);
+                status.insert(class, Status::Done);
             }
         }
     }
 
-    pub fn tree_cost(&self, egraph: &EGraph, roots: &[ClassId]) -> Cost {
-        let node_roots = roots
-            .iter()
-            .map(|cid| self.choices[cid].clone())
-            .collect::<Vec<NodeId>>();
-        self.tree_cost_rec(egraph, &node_roots, &mut HashMap::new())
+    pub fn tree_cost(&self, egraph: &EGraph, roots: &[ClassIdx]) -> Cost {
+        self.tree_cost_rec(egraph, roots, &mut FxHashMap::default())
     }
 
     fn tree_cost_rec(
         &self,
         egraph: &EGraph,
-        roots: &[NodeId],
-        memo: &mut HashMap<NodeId, Cost>,
+        classes: &[ClassIdx],
+        memo: &mut FxHashMap<ClassIdx, Cost>,
     ) -> Cost {
         let mut cost = Cost::default();
-        for root in roots {
-            if let Some(c) = memo.get(root) {
+        for &class in classes {
+            if let Some(c) = memo.get(&class) {
                 cost += *c;
                 continue;
             }
-            let class = egraph.nid_to_cid(root);
-            let node = &egraph[&self.choices[class]];
-            let inner = node.cost + self.tree_cost_rec(egraph, &node.children, memo);
-            memo.insert(root.clone(), inner);
+            let node = self.choices[&class];
+            let inner = egraph.cost(node) + self.tree_cost_rec(egraph, egraph.children(node), memo);
+            memo.insert(class, inner);
             cost += inner;
         }
         cost
     }
 
-    // this will loop if there are cycles
-    pub fn dag_cost(&self, egraph: &EGraph, roots: &[ClassId]) -> Cost {
-        let mut costs: IndexMap<ClassId, Cost> = IndexMap::new();
-        let mut todo: Vec<ClassId> = roots.to_vec();
-        while let Some(cid) = todo.pop() {
-            let node_id = &self.choices[&cid];
-            let node = &egraph[node_id];
-            if costs.insert(cid.clone(), node.cost).is_some() {
+    pub fn dag_cost(&self, egraph: &EGraph, roots: &[ClassIdx]) -> Cost {
+        // The costs of the chosen e-nodes, in the order in which their e-classes are first reached.
+        let mut costs: Vec<Cost> = Vec::new();
+        let mut visited: FxHashSet<ClassIdx> = Default::default();
+        let mut todo: Vec<ClassIdx> = roots.to_vec();
+        while let Some(class) = todo.pop() {
+            let node = self.choices[&class];
+            if !visited.insert(class) {
                 continue;
             }
-            for child in &node.children {
-                todo.push(egraph.nid_to_cid(child).clone());
-            }
+            costs.push(egraph.cost(node));
+            todo.extend_from_slice(egraph.children(node));
         }
-        costs.values().sum()
-    }
-
-    pub fn node_sum_cost<M>(&self, egraph: &EGraph, node: &Node, costs: &M) -> Cost
-    where
-        M: MapGet<ClassId, Cost>,
-    {
-        node.cost
-            + node
-                .children
-                .iter()
-                .map(|n| {
-                    let cid = egraph.nid_to_cid(n);
-                    costs.get(cid).unwrap_or(&INFINITY)
-                })
-                .sum::<Cost>()
+        costs.into_iter().sum()
     }
 }

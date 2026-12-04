@@ -5,38 +5,56 @@ the comparison measure the algorithms rather than how carefully each one was wri
 same implementation-level optimizations wherever the algorithm allows. This note records what is in
 the code and why, what was tried and dropped, and what is still open.
 
-The A\* extractors (`a_star_interleaved.rs`, `a_star_two_phase.rs`) and uniform cost search
-(`uniform_cost_search.rs`) share all of the optimizations in the first sections. `egg-worklist`
-(`egg_worklist.rs`) gets those that fit its algorithm; see its own section.
+The most important one is not in the extractors at all: the gym hands every extractor an indexed
+e-graph. Beyond that, the A\* extractors (`a_star_interleaved.rs`, `a_star_two_phase.rs`) and
+uniform cost search (`uniform_cost_search.rs`) share the optimizations in section 1. `egg-worklist`
+(`egg_worklist.rs`) gets those that fit its algorithm; see its own section. Sections 2 and 3 list
+ideas that were tried and dropped. Code comments refer to these sections by their labels, such as
+`#1.2`.
 
 None of the kept optimizations changes what the extractors compute. A\* and UCS resolve the same
 e-classes the plain algorithms would, and `egg-worklist` makes the same choices as egg. Only the
-bucket queue (#4.4) changes the order among equal-cost entries.
+bucket queue (#1.4) changes the order among equal-cost entries.
 
-The labels (`#2.1`, ...) come from the original ablation study and are referenced from code
-comments. The full study, with per-suite tables, is in git history:
+The original ablation study, with per-suite tables, is in git history (under different labels):
 `git show f686989:a_star_optimizations.md`.
 
-## Where the time goes
+## The indexed e-graph
 
-`egraph-serialize` stores e-nodes in an `IndexMap<NodeId, Node>` keyed by strings and hashed with
-SipHash. Every `egraph[node]` or `egraph.nid_to_cid(node)` hashes a string. In the original code, a
-single branch e-node caused around ten such lookups over its lifetime. Most of the gains below come
-from avoiding these lookups and from not allocating per e-node.
+`egraph-serialize` refers to e-classes and e-nodes by string ids, stored in `IndexMap`s hashed with
+SipHash. Every lookup hashes a string: in the original A\* code, a single branch e-node caused
+around ten such lookups over its lifetime. At first, each extractor worked around this on its own
+(#1.1 below, and class indices in `egg-worklist`), and to different degrees.
 
-## What the A\* and UCS extractors do
+Now the gym converts each input e-graph once, before any timing, into an `EGraph`
+(`src/extract/egraph.rs`; the library's type is imported as `SerializedEGraph`). E-classes and
+e-nodes are dense `u32` indices, each e-node's children are e-class indices, and each e-class lists
+its e-nodes and its parent e-nodes. It only contains what an e-graph library maintains anyway: egg
+also uses integer ids and keeps parent lists. Anything else an extractor needs, it computes itself,
+so that this work counts towards its time.
 
-### Dense node indices (#3.1)
+All extractors use it. The ILP extractors still work with string ids internally, and are wrapped to
+fit the interface (`serialized.rs`).
 
-Each e-node is looked up once with `egraph.nodes.get_full(..)`. From then on, it is referred to by
-its `u32` position in the `IndexMap`, and `get_index(..)` is a plain array access. Queue entries,
-parent lists and delay counters all store these indices. This was by far the biggest win: it roughly
-halved the runtime.
+On the main suites, it made `egg-worklist` about 5× faster in total, UCS about 3.4×, and both A\*
+extractors about 2.9×. As UCS gained more than A\*, interleaved A\* went from about 8% faster than
+UCS in total to about 5% slower. No extractor's choices changed: this was checked on every e-class
+of every data file, for every extractor except `faster-greedy-dag`, whose results vary from run to
+run anyway. The one regression is `egg-worklist` on `constructed` (about 30% slower), for reasons
+not found yet.
 
-Maps keyed by node index are still hash maps rather than arrays, so that an extraction only pays
-for the part of the e-graph it explores (see #3.1b).
+## 1. What the A\* and UCS extractors do
 
-### Delay counters instead of child sets (#2.1)
+### 1.1 Dense indices
+
+The original A\* extractors looked each e-node up once and then referred to it by its position in
+the `IndexMap`. This was by far the biggest win of the ablation study: it roughly halved the
+runtime. The indexed e-graph now does this for every extractor, and for e-classes too.
+
+Maps keyed by index are still hash maps rather than arrays, so that an extraction only pays for the
+part of the e-graph it explores (see #3.1).
+
+### 1.2 Delay counters instead of child sets
 
 A branch e-node counts its unresolved child *occurrences*, not its distinct child e-classes, and is
 registered as a parent once per occurrence. For `mul(x, x)`, the counter starts at 2 and resolving
@@ -49,14 +67,14 @@ adds the costs in resolution order rather than child order, which can change the
 float, and it only works for additive cost functions. The counter-plus-`node_cost` version supports
 any cost function.
 
-### Cost carried in the queue entry (#2.2)
+### 1.3 Cost carried in the queue entry
 
 A ready e-node's bottom-up cost travels with its queue entry (for example
 `Action::Assign(node, cost)`), so there is no separate map to write and read it back from. The cost
 must not be recovered as `merit - td_cost`: floating-point subtraction loses precision when
 `td_cost` is much larger than the bottom-up cost. The win was modest (5–9%).
 
-### Bucket queue (#4.4)
+### 1.4 Bucket queue
 
 The priority queue is `common::BucketQueue`, a `BTreeMap<Cost, Vec<T>>`. Most suites have only a
 handful of distinct node costs, so the map has few keys and most operations are a `Vec` push or pop.
@@ -79,107 +97,106 @@ and popping an e-class re-evaluates all of its e-nodes. Its engineering must not
 algorithm: it queues the same e-classes in the same order and picks the same e-nodes as a direct
 port. This was checked on every e-class of every data file.
 
-That rules out #2.1, #2.2 and #4.4, which are part of how Dijkstra-style extraction works: an e-node
+That rules out #1.2, #1.3 and #1.4, which are part of how Dijkstra-style extraction works: an e-node
 waits for all of its children, and e-classes are resolved cheapest first. What it does instead:
 
-- **Dense indices, including for e-classes.** As in #3.1, e-nodes are referred to by index. On top
-  of that, each e-node's child e-classes are stored as class indices, computed once up front, and
-  costs are kept in an array indexed by e-class. This matters more here than for A\* and UCS: they
-  compute an e-node's cost once, while `egg-worklist` re-evaluates it every time its e-class is
-  popped, and a direct port hashed every child's string id on each re-evaluation. It also matches
-  egg more closely, since egg's e-nodes refer to their child e-classes by id, whereas the serialized
-  format refers to child e-nodes.
-- **Choices filled in at the end.** The chosen e-node of each e-class is kept in an array, and
-  `ExtractionResult.choices` is filled once at the end instead of on every improvement (each insert
-  hashes a string). Unlike #2.3, this needs no walk over the result, just one insert per e-class.
-- **Less bookkeeping.** Each parent e-class is listed once per child e-class, and "already queued" is
-  a flag per e-class instead of a hash set. Duplicate parent entries would only ever be skipped as
-  already queued, so this does not change the queue order.
+- **Arrays per e-class.** Costs, chosen e-nodes and "already queued" flags are arrays indexed by
+  e-class, rather than hash maps and a hash set. Arrays the size of the e-graph are fine here,
+  unlike in #3.1: the worklist starts with every e-class, so `egg-worklist` touches the whole
+  e-graph anyway.
+- **Choices filled in at the end.** `ExtractionResult.choices` is filled once at the end instead of
+  on every improvement. Unlike #3.2, this needs no walk over the result, just one insert per
+  e-class.
+- **Parents as in egg.** A parent e-class is listed once per child occurrence, and duplicates are
+  skipped as already queued. Deduplicating the parent e-classes up front was about 10% slower
+  overall.
 
-Arrays the size of the e-graph are fine here, unlike in #3.1b: the worklist starts with every
-e-class, so `egg-worklist` touches the whole e-graph anyway.
+Matching the engineering of A\* and UCS made `egg-worklist` about 4× faster than a direct port, and
+the indexed e-graph made it about 5× faster again. Both changed the comparison considerably. On the
+main suites, extracting each root separately, A\* and UCS went from about 21× faster than
+`egg-worklist` in total, to about 5.5×, to about 3.3× now. Interleaved A\* is far ahead on `flexc`
+(about 45×), ahead on `herbie`, `babble` and `eggcc-bril`, and slower on `egg`, `diospyros`,
+`lean-egg`, `rover`, `tensat` and `impress`.
 
-Together, this made `egg-worklist` about 4× faster in total (from 2.3× on `babble` to about 5× on
-`flexc` and `herbie`). That changes the comparison considerably. On the main suites, A\* and UCS went
-from about 21× faster than `egg-worklist` in total to about 5.5×. Interleaved A\* is still far
-ahead on `flexc`, `babble` and `herbie`, but it is now slower than `egg-worklist` on `egg`, `rover`,
-`tensat` and `impress`.
+Extracting each root separately matters a lot here: `egg-worklist` computes the whole e-graph for
+every root, and `flexc`, `babble` and `herbie` have dozens of roots per e-graph. If `egg-worklist`
+runs once per e-graph instead, while A\* still runs once per root, A\* is about 5× slower in total.
 
-## What was tried and dropped
+## 2. Tried and dropped: search-space pruning
 
-### Search-space pruning
+Each of these preserves optimality. Where re-measured on the current code, the result is given
+relative to it, as total time on the main suites.
 
-Each of these preserves optimality, but the bookkeeping cost more than the pruning saved.
-
-- **Dominated e-nodes (#1.1).** All leaves of an e-class have the same top-down cost, so only the
+- **2.1 Dominated e-nodes.** All leaves of an e-class have the same top-down cost, so only the
   cheapest leaf matters. A branch e-node whose own cost is at least that of the cheapest leaf can
   never beat it (assuming non-negative, additive costs). Finding them needs a second pass over each
-  e-class' e-nodes, which made both A\* extractors about 6% slower.
-- **Self-loops (#1.2).** An e-node with its own e-class as a child can never be part of a tree, so it
-  can be skipped. This made `egg` 40% faster, but the extra checks slowed other suites, notably
-  `rover`.
-- **Dominated assignments (#1.3).** Skip queueing an assignment if a cheaper one for the same e-class
-  is already queued. The extra per-e-class field cost more than it saved.
-- **Sibling-aware visits (#1.4, interleaved only).** When a visit is popped, add the costs of
+  e-class' e-nodes. Originally, that pass hashed every e-node's id again, and both A\* extractors got
+  about 6% slower. Re-measured, it is still 1–2% slower for A\* and UCS. It is faster on `egg`
+  (up to 1.35×) and, for two-phase A\* and UCS, on `flexc` (about 1.15×), but these two are about
+  10% slower on `lean-egg`.
+- **2.2 Self-loops.** An e-node with its own e-class as a child can never be part of a tree, so it
+  can be skipped. Originally, the extra lookups slowed most suites, notably `rover`, although `egg`
+  got 40% faster. Re-measured, it is now a small win: 1–2% faster in total (within noise) and 4–6%
+  in the geometric mean, with `egg` 1.4–1.6× and `diospyros` 1.25–1.3× faster, and `babble` and
+  `eggcc-bril` slightly slower.
+- **2.3 Dominated assignments.** Skip queueing an assignment if a cheaper one for the same e-class
+  is already queued. The extra per-e-class field cost more than it saved. Not re-measured.
+- **2.4 Sibling-aware visits (interleaved only).** When a visit is popped, add the costs of
   already-resolved sibling e-classes to its merit. The tightened merit must not be passed straight to
   the children: the visit has to be re-queued at the higher merit, otherwise a cheaper path to an
   unresolved child can be missed. Re-queueing bounds the extra work by the e-node's arity. Overall it
-  was about 7% slower, and up to a third slower on some suites.
-- **Tie-breaking (#1.5, interleaved only).** Prefer assignments over visits at equal merit. This
-  helped `egg` and hurt the rest. The bucket queue's last-in, first-out order now gives a similar
-  effect for free.
+  was about 7% slower, and up to a third slower on some suites. Not re-measured.
+- **2.5 Tie-breaking (interleaved only).** Prefer assignments over visits at equal merit. The bucket
+  queue's last-in, first-out order already gives a similar effect. Re-measured, it is still about 5%
+  slower, and only `egg` gets faster.
 
-**Caveat:** #1.2–#1.5 were only measured against the original code, before #3.1, when string hashing
-dominated the runtime. Their overhead might pay off on the current code; this has not been
-re-measured. (#1.1 was re-measured on the current code and was still slower.)
+## 3. Tried and dropped: data structures
 
-### Data structures
-
-- **Dense arrays for per-node state (#3.1b).** Replacing the node-index hash map with an array was
+- **3.1 Dense arrays for per-node state.** Replacing the node-index hash map with an array was
   about 10% faster when most of the e-graph is explored. But allocating an array the size of the
   whole e-graph costs time proportional to the whole e-graph on every extraction, even when A\*
   explores only a small part of it (`flexc` about 28% slower, `egg` about 45% slower). The rule
   that follows: per-extraction state must stay proportional to what is explored, since that is
-  where A\*'s advantage comes from.
-- **Building the result at the end (#2.3).** Store the winning e-node per e-class and fill
-  `ExtractionResult.choices` by walking from the root after the search. This saved inserts for
-  e-classes that are not in the result, but the final walk hashes a string per edge, so it was
-  slower overall.
-- **Small parent lists without allocation (#2.5).** An `Empty | One(u32) | Many(Vec<u32>)` enum
+  where A\*'s advantage comes from. Not re-measured.
+- **3.2 Building the result at the end.** Store the winning e-node per e-class and fill
+  `ExtractionResult.choices` by walking from the root after the search. This saves inserts for
+  e-classes that are not in the result. Originally, the final walk hashed a string per edge and was
+  slower overall. Re-measured, it is 1–3% faster for A\* and UCS, which is within noise and not worth
+  the extra code.
+- **3.3 Small parent lists without allocation.** An `Empty | One(u32) | Many(Vec<u32>)` enum
   avoids allocating one-element vectors. This was a real win on small graphs (`constructed`,
   `impress`) but slightly slower in total and about 30 extra lines per file. It is easy to re-add if
-  small graphs matter.
-- **Minor tweaks.** Using the `entry` API for `eqc_state` (#2.4) was neutral. Grouping same-cost
-  e-nodes into one queue entry in two-phase A\* (#4.2) became slower once #3.1 was in, because
-  popping a group hashes its e-nodes again. Building the leaf heap in one go (#4.1) and a 4-ary heap
-  (#4.3) became moot when the binary heap was replaced by the bucket queue.
+  small graphs matter. Not re-measured.
+- **3.4 `entry` API for `eqc_state`.** Neutral. Not re-measured.
+- **3.5 Batching same-cost e-nodes (two-phase only).** Push one queue entry for an e-class whose
+  branch e-nodes all have the same cost, instead of one per e-node. Originally, popping a batch
+  hashed its e-nodes' ids again. Re-measured, it is still about 4% slower.
+- **3.6 Building the leaf heap in one go** and **3.7 a 4-ary heap** became moot when the binary heap
+  was replaced by the bucket queue.
 
 ## Open ideas
 
-- **Remembering child e-classes in A\* and UCS.** When an e-node is visited, each child's e-class is
-  looked up by the child's string id (`nid_to_cid`). When the e-node's cost is computed later,
-  `node_cost` looks up every child's e-class again. Storing the child e-classes at the visit, in
-  storage proportional to the visited e-nodes, would save one string-hashing lookup per child.
-  `egg-worklist` no longer pays for this, so it is the remaining engineering difference between them.
-- **Integer class keys for A\* and UCS** probably don't pay off. `eqc_state` is a
-  `FxHashMap<&ClassId, _>`, which hashes the class-id string on every access. But finding a child's
-  class index takes a second string-hashing lookup (`classes().get_index_of`) on top of
-  `nid_to_cid`. `egg-worklist` avoids it only with a table built over the whole e-graph, which A\*
-  and UCS can't afford (#3.1b).
-- **Re-measuring #1.2 and #1.5** on the current code, since both had large wins on `egg`.
+- **Adopting #2.2 (self-loops):** a few lines per extractor, with large gains on small suites
+  (`egg`, `diospyros`) and a total effect within noise.
+- **Re-measuring the rest** of the dropped ideas (#2.3, #2.4, #3.1, #3.3) on the current code.
+- **Why `egg-worklist` got slower on `constructed`** with the indexed e-graph. It is not the
+  duplicate parent entries (deduplicating them recovered only a fraction), and not memory layout
+  (`constructed`'s e-nodes are already grouped by e-class).
 
 ## How the numbers were measured
 
 All figures are rounded, and they are only meant to show how large each effect was.
 
-The figures for A\* and UCS come from an ablation study on Linux using `scripts/benchmode.py` (fixed
-CPU frequency, isolated core), taking the median of three runs per file over all suites. Each
-variant was compared with the original implementation on its own. The kept set was then checked by
-leaving out one optimization at a time. Every variant produced the same optimal costs. The baseline
-those numbers are relative to no longer exists, and the data set still contained duplicate files
-that have since been removed, so these figures are not current measurements.
+The original figures for the individual A\* and UCS optimizations come from an ablation study on
+Linux using `scripts/benchmode.py` (fixed CPU frequency, isolated core), taking the median of three
+runs per file over all suites. Each variant was compared with the original implementation on its
+own. The kept set was then checked by leaving out one optimization at a time. Every variant produced
+the same optimal costs. The baseline those numbers are relative to no longer exists, and the data
+set still contained duplicate files that have since been removed, so these figures are not current
+measurements.
 
-The figures for `egg-worklist` are newer (December 2026). They were measured on a Mac, not under
-`benchmode.py`, as the median of three runs, with each root of an e-graph extracted separately as in
-our comparison runs. The comparison with A\* and UCS combines them with A\* and UCS timings from an
-earlier run on the same machine; the direct port's timings in the two runs agreed within 1%.
+The figures for `egg-worklist`, the indexed e-graph and the re-measured ideas are newer (December
+2026). They were measured on a Mac, not under `benchmode.py`, as the median of three runs, with each
+root of an e-graph extracted separately as in our comparison runs. The versions being compared
+alternated file by file. Single repetitions vary by 2–3% in total time, so differences of that size
+are noise. The current ratios between the four extractors come from a single such run.

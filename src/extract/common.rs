@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
 use rustc_hash::FxHashSet;
 
-use super::{ClassId, Cost, EGraph, Node};
+use super::{Cost, EGraph, NodeIdx};
 
 // Takes the `Ord` from U, but reverses it.
 #[derive(PartialEq, Eq, Debug)]
@@ -86,33 +86,22 @@ impl<T> BucketQueue<T> {
     }
 }
 
-/// Evaluates the bottom-up cost of `node` given the costs of its children, in child order.
-/// Centralized here so that the A*, UCS and egg-worklist extractors share a single cost-function
-/// hook.
-#[inline]
-pub(crate) fn node_cost_from(node: &Node, child_costs: impl Iterator<Item = Cost>) -> Cost {
-    node.cost + child_costs.sum::<Cost>()
-}
-
-/// [`node_cost_from`], with each child's cost looked up by its e-class.
+/// Evaluates the bottom-up cost of e-node `node` given the costs of its children, in child order.
+/// Centralized here so that all extractors which compute bottom-up costs share a single
+/// cost-function hook.
 #[inline]
 pub(crate) fn node_cost(
     egraph: &EGraph,
-    node: &Node,
-    mut child_cost: impl FnMut(&ClassId) -> Cost,
+    node: NodeIdx,
+    child_costs: impl Iterator<Item = Cost>,
 ) -> Cost {
-    node_cost_from(
-        node,
-        node.children
-            .iter()
-            .map(|c| child_cost(egraph.nid_to_cid(c))),
-    )
+    egraph.cost(node) + child_costs.sum::<Cost>()
 }
 
 /// Whether an e-class has been resolved yet. As an e-class' parents are only needed at the moment
 /// it is assigned a minimal e-node, the two states are mutually exclusive.
 pub(crate) enum EqcStatus {
-    Parents(Vec<u32>),
+    Parents(Vec<NodeIdx>),
     Resolved(Cost),
 }
 

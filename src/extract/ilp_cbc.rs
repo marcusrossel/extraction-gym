@@ -5,6 +5,8 @@ This extractor is simple so that it's easy to see that it's correct.
 If the timeout is reached, it will return the result of the faster-greedy-dag extractor.
 */
 
+use super::faster_greedy_dag::FasterGreedyDagExtractor;
+use super::serialized::{extract_serialized, run_indexed, SerializedExtractionResult};
 use super::*;
 use coin_cbc::{Col, Model, Sense};
 use indexmap::IndexSet;
@@ -16,21 +18,29 @@ struct ClassVars {
 
 pub struct CbcExtractorWithTimeout<const TIMEOUT_IN_SECONDS: u32>;
 
+// This extractor works on the serialized e-graph internally (see `serialized.rs`).
 impl<const TIMEOUT_IN_SECONDS: u32> Extractor for CbcExtractorWithTimeout<TIMEOUT_IN_SECONDS> {
-    fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        return extract(egraph, roots, TIMEOUT_IN_SECONDS);
+    fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult {
+        extract_serialized(egraph, roots, |roots| {
+            extract(egraph, roots, TIMEOUT_IN_SECONDS)
+        })
     }
 }
 
 pub struct CbcExtractor;
 
 impl Extractor for CbcExtractor {
-    fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        return extract(egraph, roots, std::u32::MAX);
+    fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult {
+        extract_serialized(egraph, roots, |roots| extract(egraph, roots, std::u32::MAX))
     }
 }
 
-fn extract(egraph: &EGraph, roots: &[ClassId], timeout_seconds: u32) -> ExtractionResult {
+fn extract(
+    indexed: &EGraph,
+    roots: &[ClassId],
+    timeout_seconds: u32,
+) -> SerializedExtractionResult {
+    let egraph = indexed.serialized();
     let mut model = Model::default();
 
     model.set_parameter("seconds", &timeout_seconds.to_string());
@@ -109,13 +119,12 @@ fn extract(egraph: &EGraph, roots: &[ClassId], timeout_seconds: u32) -> Extracti
     if solution.raw().status() != coin_cbc::raw::Status::Finished {
         assert!(timeout_seconds != std::u32::MAX);
 
-        let initial_result =
-            super::faster_greedy_dag::FasterGreedyDagExtractor.extract(egraph, roots);
+        let initial_result = run_indexed(&FasterGreedyDagExtractor, indexed, roots);
         log::info!("Unfinished CBC solution");
         return initial_result;
     }
 
-    let mut result = ExtractionResult::default();
+    let mut result = SerializedExtractionResult::default();
 
     for (id, var) in &vars {
         let active = solution.col(var.active) > 0.0;
@@ -146,7 +155,7 @@ fn extract(egraph: &EGraph, roots: &[ClassId], timeout_seconds: u32) -> Extracti
  has class A as a child, 'm' must be less than 'l', which is a contradiction.
 */
 
-fn block_cycles(model: &mut Model, vars: &IndexMap<ClassId, ClassVars>, egraph: &EGraph) {
+fn block_cycles(model: &mut Model, vars: &IndexMap<ClassId, ClassVars>, egraph: &SerializedEGraph) {
     let mut levels: IndexMap<ClassId, Col> = Default::default();
     for c in vars.keys() {
         let var = model.add_col();

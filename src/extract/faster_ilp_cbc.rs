@@ -47,6 +47,8 @@ we get an optimal solution without cycles.
 
 */
 
+use super::faster_greedy_dag::FasterGreedyDagExtractor;
+use super::serialized::{extract_serialized, run_indexed, SerializedExtractionResult};
 use super::*;
 use coin_cbc::{Col, Model};
 use indexmap::IndexSet;
@@ -173,28 +175,34 @@ impl ClassILP {
 pub struct FasterCbcExtractorWithTimeout<const TIMEOUT_IN_SECONDS: u32>;
 
 // Some problems take >36,000 seconds to optimise.
+// This extractor works on the serialized e-graph internally (see `serialized.rs`).
 impl<const TIMEOUT_IN_SECONDS: u32> Extractor
     for FasterCbcExtractorWithTimeout<TIMEOUT_IN_SECONDS>
 {
-    fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        return extract(egraph, roots, &Config::default(), TIMEOUT_IN_SECONDS);
+    fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult {
+        extract_serialized(egraph, roots, |roots| {
+            extract(egraph, roots, &Config::default(), TIMEOUT_IN_SECONDS)
+        })
     }
 }
 
 pub struct FasterCbcExtractor;
 
 impl Extractor for FasterCbcExtractor {
-    fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        return extract(egraph, roots, &Config::default(), std::u32::MAX);
+    fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult {
+        extract_serialized(egraph, roots, |roots| {
+            extract(egraph, roots, &Config::default(), std::u32::MAX)
+        })
     }
 }
 
 fn extract(
-    egraph: &EGraph,
+    indexed: &EGraph,
     roots_slice: &[ClassId],
     config: &Config,
     timeout: u32,
-) -> ExtractionResult {
+) -> SerializedExtractionResult {
+    let egraph = indexed.serialized();
     // todo from now on we don't use roots_slice - be good to prevent using it any more.
     let mut roots = roots_slice.to_vec();
     roots.sort();
@@ -233,11 +241,11 @@ fn extract(
         })
         .collect();
 
-    let initial_result = super::faster_greedy_dag::FasterGreedyDagExtractor.extract(egraph, &roots);
+    let initial_result = run_indexed(&FasterGreedyDagExtractor, indexed, &roots);
     let initial_result_cost = initial_result.dag_cost(egraph, &roots);
 
     // For classes where we know the choice already, we set the nodes early.
-    let mut result = ExtractionResult::default();
+    let mut result = SerializedExtractionResult::default();
 
     //This could be much more efficient, but it only takes less than 5 seconds for all our benchmarks.
     //The ILP solver takes the time.
@@ -257,7 +265,7 @@ fn extract(
         if class.members() == 0 {
             if roots.contains(classid) {
                 log::info!("Infeasible, root has no possible children, returning empty solution");
-                return ExtractionResult::default();
+                return SerializedExtractionResult::default();
             }
 
             model.set_col_upper(class.active, 0.0);
@@ -398,7 +406,7 @@ fn extract(
 
         if solution.raw().is_proven_infeasible() {
             log::info!("Infeasible, returning empty solution");
-            return ExtractionResult::default();
+            return SerializedExtractionResult::default();
         }
 
         let stopped_without_finishing = solution.raw().status() != coin_cbc::raw::Status::Finished;
@@ -515,7 +523,7 @@ Using this caused wrong results from the solver. I don't have a good idea why.
 fn set_initial_solution(
     vars: &IndexMap<ClassId, ClassILP>,
     model: &mut Model,
-    initial_result: &ExtractionResult,
+    initial_result: &SerializedExtractionResult,
 ) {
     for (class, class_vars) in vars {
         for col in class_vars.variables.clone() {
@@ -548,7 +556,7 @@ and here we delete just children of nodes in the parent classes.
 */
 fn remove_single_zero_cost(
     vars: &mut IndexMap<ClassId, ClassILP>,
-    extraction_result: &mut ExtractionResult,
+    extraction_result: &mut SerializedExtractionResult,
     roots: &[ClassId],
     config: &Config,
 ) {
@@ -1096,7 +1104,7 @@ So we limit how many can be found.
 const CYCLE_LIMIT: usize = 1000;
 
 fn find_cycles_in_result(
-    extraction_result: &ExtractionResult,
+    extraction_result: &SerializedExtractionResult,
     vars: &IndexMap<ClassId, ClassILP>,
     roots: &[ClassId],
 ) -> Vec<Vec<ClassId>> {
@@ -1117,7 +1125,7 @@ fn find_cycles_in_result(
 }
 
 fn cycle_dfs(
-    extraction_result: &ExtractionResult,
+    extraction_result: &SerializedExtractionResult,
     vars: &IndexMap<ClassId, ClassILP>,
     class_id: &ClassId,
     status: &mut IndexMap<ClassId, TraverseStatus>,
@@ -1156,7 +1164,7 @@ mod test {
     use super::Config;
     use crate::test::{generate_random_egraph, ELABORATE_TESTING};
 
-    use crate::{faster_ilp_cbc::extract, EPSILON_ALLOWANCE};
+    use crate::{faster_ilp_cbc::extract, EGraph, EPSILON_ALLOWANCE};
     use rand::Rng;
     pub type Cost = ordered_float::NotNan<f64>;
 
@@ -1205,7 +1213,8 @@ mod test {
         };
 
         for _ in 0..RANDOM_EGRAPHS_TO_TEST {
-            let egraph = generate_random_egraph();
+            let indexed = EGraph::new(generate_random_egraph());
+            let egraph = indexed.serialized();
 
             if !log_path.as_ref().to_str().unwrap_or("").is_empty() {
                 egraph.to_json_file(&log_path).unwrap();
@@ -1213,9 +1222,9 @@ mod test {
 
             let mut results: Option<Cost> = None;
             for c in config {
-                let extraction = extract(&egraph, &egraph.root_eclasses, c, u32::MAX);
-                extraction.check(&egraph);
-                let dag_cost = extraction.dag_cost(&egraph, &egraph.root_eclasses);
+                let extraction = extract(&indexed, &egraph.root_eclasses, c, u32::MAX);
+                extraction.check(egraph);
+                let dag_cost = extraction.dag_cost(egraph, &egraph.root_eclasses);
                 if results.is_some() {
                     assert!(
                         (dag_cost.into_inner() - results.unwrap().into_inner()).abs()

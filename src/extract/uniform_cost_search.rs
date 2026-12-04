@@ -2,20 +2,20 @@
 // in BFS order, and Phase 2 resolves e-classes cheapest-first, stopping as soon as all root
 // e-classes are resolved (instead of resolving every reachable e-class).
 //
-// It uses the same engineering improvements as the A* extractors (see `optimizations.md`),
-// so that comparisons with them are not skewed by implementation:
-// - #2.1: Delay-counter `node_delay: FxHashMap<u32, u32>` (no per-node `FxHashSet` child
+// It uses the same engineering improvements as the A* extractors (see `optimizations.md`), so that
+// comparisons with them are not skewed by implementation:
+// - #1.1: Per-extraction state in sparse maps keyed by the `EGraph`'s e-class and e-node
+//         indices (`FxHashMap<NodeIdx, u32>` and `FxHashMap<ClassIdx, EqcStatus>`), so that it
+//         stays proportional to the explored part of the e-graph.
+// - #1.2: Delay-counter `node_delay: FxHashMap<NodeIdx, u32>` (no per-node `FxHashSet` child
 //         deduplication; evaluates `node_cost` once when `delay` reaches 0 so non-additive cost
 //         functions are supported directly).
-// - #2.2: Use `bottom_up_cost` directly from the priority queue payload (leaves skip `node_delay`,
+// - #1.3: Use `bottom_up_cost` directly from the priority queue payload (leaves skip `node_delay`,
 //         and pops do not re-evaluate child costs).
-// - #3.1: Dense `u32` `IndexMap` node indices (`get_full` / `get_index`) with sparse
-//         `FxHashMap<u32, u32>` and `FxHashMap<&ClassId, EqcStatus>` (avoids repeated
-//         `egraph.nodes` SipHash lookups and `ClassId`/`NodeId` clones).
-// - #4.4: Bucketed `BTreeMap<Cost, Vec<u32>>` priority queue (replaces `BinaryHeap` + `PrioQueue`).
+// - #1.4: Bucketed `BTreeMap<Cost, Vec<NodeIdx>>` priority queue (replaces `BinaryHeap`).
 
 use std::collections::VecDeque;
-use std::mem;
+use std::{iter, mem};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -25,20 +25,20 @@ use super::*;
 pub struct UniformCostSearchExtractor;
 
 impl Extractor for UniformCostSearchExtractor {
-    fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        let mut eqc_state: FxHashMap<&ClassId, EqcStatus> = Default::default();
-        let mut node_delay: FxHashMap<u32, u32> = Default::default();
-        let mut analysis_pending: BucketQueue<u32> = BucketQueue::new();
-        let mut queue: VecDeque<&ClassId> = VecDeque::new();
+    fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult {
+        let mut eqc_state: FxHashMap<ClassIdx, EqcStatus> = Default::default();
+        let mut node_delay: FxHashMap<NodeIdx, u32> = Default::default();
+        let mut analysis_pending: BucketQueue<NodeIdx> = BucketQueue::new();
+        let mut queue: VecDeque<ClassIdx> = VecDeque::new();
 
-        let mut root_set: FxHashSet<&ClassId> = Default::default();
+        let mut root_set: FxHashSet<ClassIdx> = Default::default();
         let single_root = if roots.len() == 1 {
-            let root = &roots[0];
+            let root = roots[0];
             eqc_state.insert(root, EqcStatus::Parents(Vec::new()));
             queue.push_back(root);
             Some(root)
         } else {
-            for root in roots {
+            for &root in roots {
                 if root_set.insert(root) {
                     eqc_state.insert(root, EqcStatus::Parents(Vec::new()));
                     queue.push_back(root);
@@ -47,47 +47,44 @@ impl Extractor for UniformCostSearchExtractor {
             None
         };
 
-        while let Some(cid) = queue.pop_front() {
-            for node_id in &egraph.classes()[cid].nodes {
-                let (idx, _, node) = egraph.nodes.get_full(node_id).unwrap();
-                let node_idx = idx as u32;
-                if node.children.is_empty() {
-                    analysis_pending.push(node_cost(egraph, node, |_| unreachable!()), node_idx);
+        while let Some(class) = queue.pop_front() {
+            for &node in egraph.nodes(class) {
+                if egraph.is_leaf(node) {
+                    analysis_pending.push(node_cost(egraph, node, iter::empty()), node);
                 } else {
-                    for child in &node.children {
-                        let c = egraph.nid_to_cid(child);
-                        match eqc_state.get_mut(c) {
-                            Some(EqcStatus::Parents(parents)) => parents.push(node_idx),
+                    let children = egraph.children(node);
+                    for &child in children {
+                        match eqc_state.get_mut(&child) {
+                            Some(EqcStatus::Parents(parents)) => parents.push(node),
                             Some(EqcStatus::Resolved(_)) => unreachable!(),
                             None => {
-                                eqc_state.insert(c, EqcStatus::Parents(vec![node_idx]));
-                                queue.push_back(c);
+                                eqc_state.insert(child, EqcStatus::Parents(vec![node]));
+                                queue.push_back(child);
                             }
                         }
                     }
-                    node_delay.insert(node_idx, node.children.len() as u32);
+                    node_delay.insert(node, children.len() as u32);
                 }
             }
         }
 
         let mut result = ExtractionResult::default();
-        while let Some((node_idx, resolved_cost)) = analysis_pending.pop_with_cost() {
-            let (nid, node) = egraph.nodes.get_index(node_idx as usize).unwrap();
-            let class_id = &node.eclass;
-            let status = eqc_state.get_mut(class_id).unwrap();
+        while let Some((node, resolved_cost)) = analysis_pending.pop_with_cost() {
+            let class = egraph.class_of(node);
+            let status = eqc_state.get_mut(&class).unwrap();
             if matches!(status, EqcStatus::Resolved(_)) {
                 continue;
             }
             let prev = mem::replace(status, EqcStatus::Resolved(resolved_cost));
-            result.choose(class_id.clone(), nid.clone());
+            result.choose(class, node);
             match single_root {
                 Some(target) => {
-                    if class_id == target {
+                    if class == target {
                         break;
                     }
                 }
                 None => {
-                    if root_set.remove(class_id) && root_set.is_empty() {
+                    if root_set.remove(&class) && root_set.is_empty() {
                         break;
                     }
                 }
@@ -97,12 +94,15 @@ impl Extractor for UniformCostSearchExtractor {
                     let delay = node_delay.get_mut(&parent).unwrap();
                     *delay -= 1;
                     if *delay == 0 {
-                        let (_, parent_node) = egraph.nodes.get_index(parent as usize).unwrap();
-                        if matches!(eqc_state[&parent_node.eclass], EqcStatus::Resolved(_)) {
+                        if matches!(eqc_state[&egraph.class_of(parent)], EqcStatus::Resolved(_)) {
                             continue;
                         }
-                        let cost =
-                            node_cost(egraph, parent_node, |cid| eqc_state[cid].resolved_cost());
+                        let child_costs = egraph.children(parent).iter();
+                        let cost = node_cost(
+                            egraph,
+                            parent,
+                            child_costs.map(|child| eqc_state[child].resolved_cost()),
+                        );
                         analysis_pending.push(cost, parent);
                     }
                 }

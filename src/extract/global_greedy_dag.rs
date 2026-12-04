@@ -12,11 +12,11 @@ struct Term {
     children: Vec<TermId>,
 }
 
-type Reachable = HashTrieSet<ClassId>;
+type Reachable = HashTrieSet<ClassIdx>;
 
 struct TermInfo {
-    node: NodeId,
-    eclass: ClassId,
+    node: NodeIdx,
+    eclass: ClassIdx,
     node_cost: Cost,
     total_cost: Cost,
     // store the set of reachable terms from this term
@@ -44,13 +44,13 @@ impl TermDag {
     /// If this term costs more than target, returns None
     pub fn make(
         &mut self,
-        node_id: NodeId,
-        node: &Node,
+        egraph: &EGraph,
+        node: NodeIdx,
         children: Vec<TermId>,
         target: Cost,
     ) -> Option<TermId> {
         let term = Term {
-            op: node.op.clone(),
+            op: egraph.op(node).to_string(),
             children: children.clone(),
         };
 
@@ -58,17 +58,18 @@ impl TermDag {
             return Some(*id);
         }
 
-        let node_cost = node.cost;
+        let eclass = egraph.class_of(node);
+        let node_cost = egraph.cost(node);
 
         if children.is_empty() {
             let next_id = self.nodes.len();
             self.nodes.push(term.clone());
             self.info.push(TermInfo {
-                node: node_id,
-                eclass: node.eclass.clone(),
+                node,
+                eclass,
                 node_cost,
                 total_cost: node_cost,
-                reachable: iter::once(node.eclass.clone()).collect(),
+                reachable: iter::once(eclass).collect(),
                 size: 1,
             });
             self.hash_cons.insert(term, next_id);
@@ -78,7 +79,7 @@ impl TermDag {
             // This is sound because `reachable` is the set of reachable eclasses
             // from this term.
             for child in &children {
-                if self.info[*child].reachable.contains(&node.eclass) {
+                if self.info[*child].reachable.contains(&eclass) {
                     return None;
                 }
             }
@@ -103,12 +104,12 @@ impl TermDag {
                 return None;
             }
 
-            reachable = reachable.insert(node.eclass.clone());
+            reachable = reachable.insert(eclass);
 
             self.info.push(TermInfo {
-                node: node_id,
+                node,
                 node_cost,
-                eclass: node.eclass.clone(),
+                eclass,
                 total_cost: cost,
                 reachable,
                 size: 1 + children.iter().map(|c| self.info[*c].size).sum::<usize>(),
@@ -122,7 +123,7 @@ impl TermDag {
     /// Return a new term, like this one but making use of shared terms.
     /// Also return the cost of the new nodes.
     fn get_cost(&self, shared: &mut Reachable, id: TermId) -> Cost {
-        let eclass = self.info[id].eclass.clone();
+        let eclass = self.info[id].eclass;
 
         // This is the key to why this algorithm is faster than greedy_dag.
         // While doing the set union between reachable sets, we can stop early
@@ -153,12 +154,11 @@ impl TermDag {
 
 pub struct GlobalGreedyDagExtractor;
 impl Extractor for GlobalGreedyDagExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
         let mut keep_going = true;
 
-        let nodes = egraph.nodes.clone();
         let mut termdag = TermDag::default();
-        let mut best_in_class: HashMap<ClassId, TermId> = HashMap::default();
+        let mut best_in_class: HashMap<ClassIdx, TermId> = HashMap::default();
 
         let mut i = 0;
         while keep_going {
@@ -166,11 +166,10 @@ impl Extractor for GlobalGreedyDagExtractor {
             println!("iteration {}", i);
             keep_going = false;
 
-            'node_loop: for (node_id, node) in &nodes {
+            'node_loop: for node in 0..egraph.num_nodes() as NodeIdx {
                 let mut children: Vec<TermId> = vec![];
                 // compute the cost set from the children
-                for child in &node.children {
-                    let child_cid = egraph.nid_to_cid(child);
+                for child_cid in egraph.children(node) {
                     if let Some(best) = best_in_class.get(child_cid) {
                         children.push(*best);
                     } else {
@@ -178,16 +177,17 @@ impl Extractor for GlobalGreedyDagExtractor {
                     }
                 }
 
+                let eclass = egraph.class_of(node);
                 let old_cost = best_in_class
-                    .get(&node.eclass)
+                    .get(&eclass)
                     .map(|id| termdag.total_cost(*id))
                     .unwrap_or(INFINITY);
 
-                if let Some(candidate) = termdag.make(node_id.clone(), node, children, old_cost) {
+                if let Some(candidate) = termdag.make(egraph, node, children, old_cost) {
                     let cadidate_cost = termdag.total_cost(candidate);
 
                     if cadidate_cost < old_cost {
-                        best_in_class.insert(node.eclass.clone(), candidate);
+                        best_in_class.insert(eclass, candidate);
                         keep_going = true;
                     }
                 }
@@ -196,7 +196,7 @@ impl Extractor for GlobalGreedyDagExtractor {
 
         let mut result = ExtractionResult::default();
         for (class, term) in best_in_class {
-            result.choose(class, termdag.info[term].node.clone());
+            result.choose(class, termdag.info[term].node);
         }
         result
     }

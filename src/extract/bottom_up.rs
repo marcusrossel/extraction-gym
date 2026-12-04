@@ -1,22 +1,21 @@
+use super::common::node_cost;
 use super::*;
 
 pub struct BottomUpExtractor;
 impl Extractor for BottomUpExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
         let mut result = ExtractionResult::default();
-        let mut costs = FxHashMap::<ClassId, Cost>::with_capacity_and_hasher(
-            egraph.classes().len(),
-            Default::default(),
-        );
+        let mut costs: Vec<Cost> = vec![INFINITY; egraph.num_classes()];
         let mut did_something = false;
 
         loop {
-            for class in egraph.classes().values() {
-                for node in &class.nodes {
-                    let cost = result.node_sum_cost(egraph, &egraph[node], &costs);
-                    if &cost < costs.get(&class.id).unwrap_or(&INFINITY) {
-                        result.choose(class.id.clone(), node.clone());
-                        costs.insert(class.id.clone(), cost);
+            for class in egraph.classes() {
+                for &node in egraph.nodes(class) {
+                    let child_costs = egraph.children(node).iter().map(|&c| costs[c as usize]);
+                    let cost = node_cost(egraph, node, child_costs);
+                    if cost < costs[class as usize] {
+                        result.choose(class, node);
+                        costs[class as usize] = cost;
                         did_something = true;
                     }
                 }

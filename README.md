@@ -3,6 +3,9 @@
 A suite of benchmarks to test e-graph extraction algorithms.
 
 Add your algorithm in `src/extract` and then add a line in `src/main.rs`.
+An extractor implements the `Extractor` trait, which works on an `EGraph`: the input e-graph
+with e-classes and e-nodes referred to by integer indices instead of string ids, built before
+extraction is timed (see `src/extract/egraph.rs`).
 To run, type `make`.
 
 ````

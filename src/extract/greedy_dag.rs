@@ -2,16 +2,16 @@ use super::*;
 use rustc_hash::FxHashMap;
 
 struct CostSet {
-    costs: FxHashMap<ClassId, Cost>,
+    costs: FxHashMap<ClassIdx, Cost>,
     total: Cost,
-    choice: NodeId,
+    choice: NodeIdx,
 }
 
 pub struct GreedyDagExtractor;
 impl Extractor for GreedyDagExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
-        let mut costs = FxHashMap::<ClassId, CostSet>::with_capacity_and_hasher(
-            egraph.classes().len(),
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
+        let mut costs = FxHashMap::<ClassIdx, CostSet>::with_capacity_and_hasher(
+            egraph.num_classes(),
             Default::default(),
         );
 
@@ -23,20 +23,19 @@ impl Extractor for GreedyDagExtractor {
             println!("iteration {}", i);
             keep_going = false;
 
-            'node_loop: for (node_id, node) in &egraph.nodes {
-                let cid = egraph.nid_to_cid(node_id);
+            'node_loop: for node in 0..egraph.num_nodes() as NodeIdx {
+                let cid = egraph.class_of(node);
                 let mut cost_set = CostSet {
                     costs: Default::default(),
                     total: Cost::default(),
-                    choice: node_id.clone(),
+                    choice: node,
                 };
 
                 // compute the cost set from the children
-                for child in &node.children {
-                    let child_cid = egraph.nid_to_cid(child);
+                for child_cid in egraph.children(node) {
                     if let Some(child_cost_set) = costs.get(child_cid) {
                         // prevent a cycle
-                        if child_cost_set.costs.contains_key(cid) {
+                        if child_cost_set.costs.contains_key(&cid) {
                             continue 'node_loop;
                         }
                         cost_set.costs.extend(child_cost_set.costs.clone());
@@ -46,18 +45,18 @@ impl Extractor for GreedyDagExtractor {
                 }
 
                 // add this node
-                cost_set.costs.insert(cid.clone(), node.cost);
+                cost_set.costs.insert(cid, egraph.cost(node));
 
                 cost_set.total = cost_set.costs.values().sum();
 
                 // if the cost set is better than the current one, update it
-                if let Some(old_cost_set) = costs.get(cid) {
+                if let Some(old_cost_set) = costs.get(&cid) {
                     if cost_set.total < old_cost_set.total {
-                        costs.insert(cid.clone(), cost_set);
+                        costs.insert(cid, cost_set);
                         keep_going = true;
                     }
                 } else {
-                    costs.insert(cid.clone(), cost_set);
+                    costs.insert(cid, cost_set);
                     keep_going = true;
                 }
             }

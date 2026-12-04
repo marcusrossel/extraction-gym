@@ -9,9 +9,9 @@ use super::*;
 
 struct CostSet {
     // It's slightly faster if this is an HashMap rather than an fxHashMap.
-    costs: HashMap<ClassId, Cost>,
+    costs: HashMap<ClassIdx, Cost>,
     total: Cost,
-    choice: NodeId,
+    choice: NodeIdx,
 }
 
 pub struct FasterGreedyDagExtractor;
@@ -19,40 +19,35 @@ pub struct FasterGreedyDagExtractor;
 impl FasterGreedyDagExtractor {
     fn calculate_cost_set(
         egraph: &EGraph,
-        node_id: NodeId,
-        costs: &FxHashMap<ClassId, CostSet>,
+        node: NodeIdx,
+        costs: &FxHashMap<ClassIdx, CostSet>,
         best_cost: Cost,
     ) -> CostSet {
-        let node = &egraph[&node_id];
-        let cid = egraph.nid_to_cid(&node_id);
+        let cid = egraph.class_of(node);
 
-        if node.children.is_empty() {
+        if egraph.is_leaf(node) {
             return CostSet {
-                costs: HashMap::from([(cid.clone(), node.cost)]),
-                total: node.cost,
-                choice: node_id.clone(),
+                costs: HashMap::from([(cid, egraph.cost(node))]),
+                total: egraph.cost(node),
+                choice: node,
             };
         }
 
         // Get unique classes of children.
-        let mut childrens_classes = node
-            .children
-            .iter()
-            .map(|c| egraph.nid_to_cid(c).clone())
-            .collect::<Vec<ClassId>>();
+        let mut childrens_classes = egraph.children(node).to_vec();
         childrens_classes.sort();
         childrens_classes.dedup();
 
         let first_cost = costs.get(&childrens_classes[0]).unwrap();
 
-        if childrens_classes.contains(cid)
-            || (childrens_classes.len() == 1 && (node.cost + first_cost.total > best_cost))
+        if childrens_classes.contains(&cid)
+            || (childrens_classes.len() == 1 && (egraph.cost(node) + first_cost.total > best_cost))
         {
             // Shortcut. Can't be cheaper so return junk.
             return CostSet {
                 costs: Default::default(),
                 total: INFINITY,
-                choice: node_id.clone(),
+                choice: node,
             };
         }
 
@@ -69,12 +64,12 @@ impl FasterGreedyDagExtractor {
 
             let next_cost = &costs.get(child_cid).unwrap().costs;
             for (key, value) in next_cost.iter() {
-                result.insert(key.clone(), *value);
+                result.insert(*key, *value);
             }
         }
 
-        let contains = result.contains_key(cid);
-        result.insert(cid.clone(), node.cost);
+        let contains = result.contains_key(&cid);
+        result.insert(cid, egraph.cost(node));
 
         let result_cost = if contains {
             INFINITY
@@ -85,55 +80,43 @@ impl FasterGreedyDagExtractor {
         CostSet {
             costs: result,
             total: result_cost,
-            choice: node_id.clone(),
+            choice: node,
         }
     }
 }
 
 impl Extractor for FasterGreedyDagExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
-        let mut parents = IndexMap::<ClassId, Vec<NodeId>>::with_capacity(egraph.classes().len());
-        let n2c = |nid: &NodeId| egraph.nid_to_cid(nid);
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
         let mut analysis_pending = UniqueQueue::default();
 
-        for class in egraph.classes().values() {
-            parents.insert(class.id.clone(), Vec::new());
-        }
-
-        for class in egraph.classes().values() {
-            for node in &class.nodes {
-                for c in &egraph[node].children {
-                    // compute parents of this enode
-                    parents[n2c(c)].push(node.clone());
-                }
-
+        for class in egraph.classes() {
+            for &node in egraph.nodes(class) {
                 // start the analysis from leaves
-                if egraph[node].is_leaf() {
-                    analysis_pending.insert(node.clone());
+                if egraph.is_leaf(node) {
+                    analysis_pending.insert(node);
                 }
             }
         }
 
         let mut result = ExtractionResult::default();
-        let mut costs = FxHashMap::<ClassId, CostSet>::with_capacity_and_hasher(
-            egraph.classes().len(),
+        let mut costs = FxHashMap::<ClassIdx, CostSet>::with_capacity_and_hasher(
+            egraph.num_classes(),
             Default::default(),
         );
 
-        while let Some(node_id) = analysis_pending.pop() {
-            let class_id = n2c(&node_id);
-            let node = &egraph[&node_id];
-            if node.children.iter().all(|c| costs.contains_key(n2c(c))) {
-                let lookup = costs.get(class_id);
+        while let Some(node) = analysis_pending.pop() {
+            let class = egraph.class_of(node);
+            if egraph.children(node).iter().all(|c| costs.contains_key(c)) {
+                let lookup = costs.get(&class);
                 let mut prev_cost = INFINITY;
                 if lookup.is_some() {
                     prev_cost = lookup.unwrap().total;
                 }
 
-                let cost_set = Self::calculate_cost_set(egraph, node_id.clone(), &costs, prev_cost);
+                let cost_set = Self::calculate_cost_set(egraph, node, &costs, prev_cost);
                 if cost_set.total < prev_cost {
-                    costs.insert(class_id.clone(), cost_set);
-                    analysis_pending.extend(parents[class_id].iter().cloned());
+                    costs.insert(class, cost_set);
+                    analysis_pending.extend(egraph.parents(class).iter().copied());
                 }
             }
         }

@@ -1,69 +1,72 @@
-use rustc_hash::{FxHashMap, FxHashSet};
+use std::iter;
 
-use super::common::PrioQueue;
+use rustc_hash::FxHashSet;
+
+use super::common::{node_cost, PrioQueue};
 use super::*;
 
 pub struct PrioQueueExtractor;
 
 impl Extractor for PrioQueueExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
-        let mut parents = IndexMap::<ClassId, Vec<NodeId>>::with_capacity(egraph.classes().len());
-        let n2c = |nid: &NodeId| egraph.nid_to_cid(nid);
-        let mut analysis_pending: PrioQueue<NodeId, Cost> = PrioQueue::new();
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
+        let mut parents: Vec<Vec<NodeIdx>> = vec![Vec::new(); egraph.num_classes()];
+        let mut analysis_pending: PrioQueue<NodeIdx, Cost> = PrioQueue::new();
 
         // counts how many child classes of this node still require to be constructed
         // (it counts multiple references to the same e-class only once)
-        let mut child_counter: IndexMap<NodeId, usize> = IndexMap::new();
-
-        for class in egraph.classes().values() {
-            parents.insert(class.id.clone(), Vec::new());
-        }
+        let mut child_counter: Vec<usize> = vec![0; egraph.num_nodes()];
 
         let mut result = ExtractionResult::default();
-        let mut costs = FxHashMap::<ClassId, Cost>::with_capacity_and_hasher(
-            egraph.classes().len(),
-            Default::default(),
-        );
+        let mut costs: Vec<Option<Cost>> = vec![None; egraph.num_classes()];
 
-        for class in egraph.classes().values() {
-            for node in &class.nodes {
-                let child_classes: FxHashSet<&ClassId> =
-                    egraph[node].children.iter().map(n2c).collect();
+        for class in egraph.classes() {
+            for &node in egraph.nodes(class) {
+                let child_classes: FxHashSet<ClassIdx> =
+                    egraph.children(node).iter().copied().collect();
 
-                child_counter.insert(node.clone(), child_classes.len());
+                child_counter[node as usize] = child_classes.len();
 
                 for c in child_classes {
-                    parents.get_mut(c).unwrap().push(node.clone());
+                    parents[c as usize].push(node);
                 }
 
                 // start the analysis from leaves
-                if egraph[node].is_leaf() {
-                    let cost = result.node_sum_cost(egraph, &egraph[node], &costs);
-                    analysis_pending.insert(node.clone(), cost);
+                if egraph.is_leaf(node) {
+                    let cost = node_cost(egraph, node, iter::empty());
+                    analysis_pending.insert(node, cost);
                 }
             }
         }
 
-        while let Some((node_id, _cost)) = analysis_pending.pop() {
-            let class_id = n2c(&node_id);
-            if costs.contains_key(class_id) {
+        while let Some((node, _cost)) = analysis_pending.pop() {
+            let class = egraph.class_of(node);
+            if costs[class as usize].is_some() {
                 continue;
             }
 
-            let node = &egraph[&node_id];
-            let cost = result.node_sum_cost(egraph, node, &costs);
-            result.choose(class_id.clone(), node_id.clone());
-            costs.insert(class_id.clone(), cost);
-            for p in parents[class_id].iter() {
-                if costs.contains_key(n2c(p)) {
+            let child_costs = egraph.children(node).iter();
+            let cost = node_cost(
+                egraph,
+                node,
+                child_costs.map(|&c| costs[c as usize].unwrap_or(INFINITY)),
+            );
+            result.choose(class, node);
+            costs[class as usize] = Some(cost);
+            for &p in &parents[class as usize] {
+                if costs[egraph.class_of(p) as usize].is_some() {
                     continue;
                 }
 
-                let ctr = child_counter.get_mut(p).unwrap();
+                let ctr = &mut child_counter[p as usize];
                 *ctr -= 1;
                 if *ctr == 0 {
-                    let cost = result.node_sum_cost(egraph, &egraph[p], &costs);
-                    analysis_pending.insert(p.clone(), cost);
+                    let child_costs = egraph.children(p).iter();
+                    let cost = node_cost(
+                        egraph,
+                        p,
+                        child_costs.map(|&c| costs[c as usize].unwrap_or(INFINITY)),
+                    );
+                    analysis_pending.insert(p, cost);
                 }
             }
         }

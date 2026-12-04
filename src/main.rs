@@ -2,7 +2,7 @@ mod extract;
 
 pub use extract::*;
 
-use egraph_serialize::*;
+use egraph_serialize::{ClassId, EGraph as SerializedEGraph, NodeId};
 
 use indexmap::IndexMap;
 use ordered_float::NotNan;
@@ -172,15 +172,14 @@ struct Benchmark<'a> {
 }
 
 impl<'a> Benchmark<'a> {
-    fn execute(&self) -> String {
+    fn execute(&self, roots: &[ClassIdx]) -> String {
         let egraph = &self.egraph;
-        let roots = &egraph.root_eclasses;
 
         let start_time = std::time::Instant::now();
         let result = self.extractor_detail.extractor.extract(egraph, roots);
         let us = start_time.elapsed().as_micros();
 
-        result.check(egraph);
+        result.check(egraph, roots);
 
         let tree = result.tree_cost(egraph, roots);
         let dag = result.dag_cost(egraph, roots);
@@ -189,7 +188,7 @@ impl<'a> Benchmark<'a> {
         let extractor_name = &self.extractor_name;
         let roots_str = roots
             .iter()
-            .map(|r| format!("\"{r}\""))
+            .map(|&r| format!("\"{}\"", egraph.class_id(r)))
             .collect::<Vec<_>>()
             .join(", ");
         log::info!("{filename:40}\t{extractor_name:10}\t{tree:5}\t{dag:5}\t{us:5}");
@@ -223,24 +222,18 @@ impl<'a> Benchmark<'a> {
     }
 
     fn run(&self) {
-        let entry = self.execute();
+        let entry = self.execute(self.egraph.roots());
         self.write_results(&[entry]);
     }
 
     // Runs a `Benchmark` by splitting it into multiple single-root benchmarks and writing all
     // results to a single output file.
-    fn run_as_single_root(mut self) {
-        if self.egraph.root_eclasses.len() <= 1 {
+    fn run_as_single_root(&self) {
+        let roots = self.egraph.roots();
+        if roots.len() <= 1 {
             self.run();
         } else {
-            let roots = std::mem::take(&mut self.egraph.root_eclasses);
-            let mut entries = Vec::new();
-
-            for root in roots.iter() {
-                self.egraph.root_eclasses = vec![root.clone()];
-                entries.push(self.execute());
-            }
-
+            let entries: Vec<String> = roots.iter().map(|&root| self.execute(&[root])).collect();
             self.write_results(&entries);
         }
     }
@@ -280,18 +273,18 @@ fn main() {
         panic!("Unknown arguments: {:?}", rest);
     }
 
-    let egraph = EGraph::from_json_file(&filename)
+    let egraph = SerializedEGraph::from_json_file(&filename)
         .with_context(|| format!("Failed to parse {filename}"))
         .unwrap();
-    // Warm the lazy `OnceCell` class index so it is not included in timed extractions.
-    std::hint::black_box(egraph.classes());
+    // Extractors work on the indexed e-graph, which is built here, before any timing.
+    let egraph = EGraph::new(egraph);
 
     let extractor_detail = extractors
         .get(extractor_name.as_str())
         .with_context(|| format!("Unknown extractor: {extractor_name}"))
         .unwrap();
 
-    let num_roots = egraph.root_eclasses.len();
+    let num_roots = egraph.roots().len();
     if extractor_detail.single_root_only && !single_root && num_roots > 1 {
         panic!(
             "Extractor `{extractor_name}` only supports a single root e-class, but `{filename}` \

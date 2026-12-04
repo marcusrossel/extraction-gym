@@ -6,119 +6,90 @@
 // one on ties, like egg's `make_pass`). If that is the e-class' first cost or strictly improves on
 // it, the e-class' parent e-classes are enqueued, unless they are already queued.
 //
-// The implementation differs from egg's only in engineering (see `optimizations.md`): it queues
-// the same e-classes in the same order and picks the same e-nodes.
-// - E-classes and e-nodes are referred to by dense `u32` indices, computed once up front. Each
-//   e-node's child e-classes are stored as class indices, so re-evaluating an e-node does no
-//   hashing. This also matches egg more closely: egg's e-nodes refer to their child e-classes by
-//   id, whereas the serialized format refers to child e-nodes, which have to be mapped to their
-//   e-class.
-// - Costs, choices and the worklist's "already queued" flags are arrays indexed by e-class.
-//   `ExtractionResult.choices` is filled once at the end, not on every improvement.
-// - Each parent e-class is listed once per child e-class, even if several of its e-nodes refer to
-//   the child, or one e-node refers to it several times. The duplicates would only ever be
-//   skipped as already queued, so this does not change the order in which e-classes are queued.
+// The algorithm is egg's: given the same order of e-classes and parents, it queues the same
+// e-classes in the same order and picks the same e-nodes. That order does differ, though. egg seeds
+// the queue in `egraph.classes()` order (hash-map order) and lists parents in the order of the
+// e-graph's history of additions and merges, while here both follow the order of e-classes in the
+// input file. Order never changes the costs, but it can change which of several equally cheap
+// e-nodes is chosen, and how often an e-class is re-evaluated.
 //
-// Arrays the size of the e-graph are fine here, unlike in the A* and UCS extractors (see #3.1b in
+// The implementation is cheaper than egg's `find_costs`, for these reasons:
+// - Costs, choices and the "already queued" flags are arrays indexed by e-class. egg keeps them in
+//   FxHash maps and an FxHash set keyed by e-class `Id` (`costs`, `in_queue`), as its e-class ids
+//   are not dense.
+// - There are no union-find lookups, as the gym's `EGraph` only contains canonical e-classes. egg
+//   calls `egraph.find` for every popped e-class, for every child of every evaluated e-node (both
+//   to check that it has a cost and to read the cost), and for every parent entry.
+// - Parent lists are exact: one entry per child occurrence. egg's are never cleaned up, so after
+//   e-classes are merged they also contain stale and duplicate entries, each of which costs a
+//   `find` before it is skipped as already queued.
+// - E-node costs are fixed and additive (`common::node_cost`), so evaluating an e-node is an array
+//   read per child and a sum, rather than a call to a generic `CostFunction`.
+// See also `optimizations.md`.
+//
+// Arrays the size of the e-graph are fine here, unlike in the A* and UCS extractors (see #3.1 in
 // `optimizations.md`): the worklist is seeded with every e-class, so the whole e-graph is touched
-// anyway.
+// anyway. The result is filled in once at the end, rather than on every improvement.
 
 use std::collections::VecDeque;
 use std::mem;
 
-use super::common::node_cost_from;
+use super::common::node_cost;
 use super::*;
 
 pub struct EggWorklistExtractor;
 
 impl Extractor for EggWorklistExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
-        let classes = egraph.classes();
-        let num_classes = classes.len();
-        let num_nodes = egraph.nodes.len();
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
+        let num_classes = egraph.num_classes();
 
-        // The e-nodes of e-class `i` are `node_indices[node_offsets[i]..node_offsets[i + 1]]`, and
-        // `node_class` maps an e-node's index to its e-class' index.
-        let mut node_indices: Vec<u32> = Vec::with_capacity(num_nodes);
-        let mut node_offsets: Vec<usize> = Vec::with_capacity(num_classes + 1);
-        let mut node_class: Vec<u32> = vec![0; num_nodes];
-        for (class_idx, class) in classes.values().enumerate() {
-            node_offsets.push(node_indices.len());
-            for node_id in &class.nodes {
-                let node_idx = egraph.nodes.get_index_of(node_id).unwrap();
-                node_indices.push(node_idx as u32);
-                node_class[node_idx] = class_idx as u32;
-            }
-        }
-        node_offsets.push(node_indices.len());
-
-        // The child e-classes of the e-node `node_indices[j]` are
-        // `child_classes[child_offsets[j]..child_offsets[j + 1]]`, in child order.
-        let mut child_classes: Vec<u32> = Vec::new();
-        let mut child_offsets: Vec<usize> = Vec::with_capacity(num_nodes + 1);
-        let mut parents: Vec<Vec<u32>> = vec![Vec::new(); num_classes];
-        for class_idx in 0..num_classes {
-            let class_idx_u32 = class_idx as u32;
-            for &node_idx in &node_indices[node_offsets[class_idx]..node_offsets[class_idx + 1]] {
-                child_offsets.push(child_classes.len());
-                for child in &egraph.nodes[node_idx as usize].children {
-                    let child_class = node_class[egraph.nodes.get_index_of(child).unwrap()];
-                    child_classes.push(child_class);
-                    // All e-nodes of an e-class are handled in one go, so any duplicate entry for
-                    // this e-class would directly follow its first one.
-                    let child_parents = &mut parents[child_class as usize];
-                    if child_parents.last() != Some(&class_idx_u32) {
-                        child_parents.push(class_idx_u32);
-                    }
-                }
-            }
-        }
-        child_offsets.push(child_classes.len());
-
-        // `choices[i]` is the index of e-class `i`'s chosen e-node, valid once `costs[i]` is set.
+        // `choices[c]` is e-class `c`'s chosen e-node, valid once `costs[c]` is set.
         let mut costs: Vec<Option<Cost>> = vec![None; num_classes];
-        let mut choices: Vec<u32> = vec![0; num_classes];
-        let mut queue: VecDeque<u32> = (0..num_classes as u32).collect();
+        let mut choices: Vec<NodeIdx> = vec![0; num_classes];
+        let mut queue: VecDeque<ClassIdx> = egraph.classes().collect();
         let mut queued: Vec<bool> = vec![true; num_classes];
 
-        while let Some(class_idx) = queue.pop_front() {
-            let class_idx = class_idx as usize;
-            queued[class_idx] = false;
+        while let Some(class) = queue.pop_front() {
+            queued[class as usize] = false;
 
-            let mut best: Option<(Cost, u32)> = None;
-            for j in node_offsets[class_idx]..node_offsets[class_idx + 1] {
-                let children = &child_classes[child_offsets[j]..child_offsets[j + 1]];
+            let mut best: Option<(Cost, NodeIdx)> = None;
+            for &node in egraph.nodes(class) {
+                let children = egraph.children(node);
                 if !children.iter().all(|&c| costs[c as usize].is_some()) {
                     continue;
                 }
-                let node_idx = node_indices[j];
-                let node = &egraph.nodes[node_idx as usize];
-                let cost =
-                    node_cost_from(node, children.iter().map(|&c| costs[c as usize].unwrap()));
+                let cost = node_cost(
+                    egraph,
+                    node,
+                    children.iter().map(|&c| costs[c as usize].unwrap()),
+                );
                 if best.is_none_or(|(best_cost, _)| cost < best_cost) {
-                    best = Some((cost, node_idx));
+                    best = Some((cost, node));
                 }
             }
 
-            let Some((cost, node_idx)) = best else {
+            let Some((cost, node)) = best else {
                 continue;
             };
-            if costs[class_idx].is_none_or(|old| cost < old) {
-                costs[class_idx] = Some(cost);
-                choices[class_idx] = node_idx;
-                for &parent in &parents[class_idx] {
-                    if !mem::replace(&mut queued[parent as usize], true) {
-                        queue.push_back(parent);
+            if costs[class as usize].is_none_or(|old| cost < old) {
+                costs[class as usize] = Some(cost);
+                choices[class as usize] = node;
+                // Like egg, a parent e-class is listed once per child occurrence. Its duplicates
+                // are skipped as already queued. (Deduplicating the parent e-classes up front was
+                // about 10% slower overall.)
+                for &parent in egraph.parents(class) {
+                    let parent_class = egraph.class_of(parent);
+                    if !mem::replace(&mut queued[parent_class as usize], true) {
+                        queue.push_back(parent_class);
                     }
                 }
             }
         }
 
         let mut result = ExtractionResult::default();
-        for (class_id, (cost, &node_idx)) in classes.keys().zip(costs.iter().zip(&choices)) {
-            if cost.is_some() {
-                let (node_id, _) = egraph.nodes.get_index(node_idx as usize).unwrap();
-                result.choose(class_id.clone(), node_id.clone());
+        for class in egraph.classes() {
+            if costs[class as usize].is_some() {
+                result.choose(class, choices[class as usize]);
             }
         }
         result

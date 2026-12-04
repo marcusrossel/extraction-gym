@@ -1,6 +1,6 @@
-use crate::{extractors, Extractor, ExtractorDetail, Optimal, EPSILON_ALLOWANCE};
+use crate::{extractors, ClassIdx, EGraph, Extractor, ExtractorDetail, Optimal, EPSILON_ALLOWANCE};
 pub type Cost = NotNan<f64>;
-use egraph_serialize::{EGraph, Node, NodeId};
+use egraph_serialize::{EGraph as SerializedEGraph, Node, NodeId};
 use ordered_float::NotNan;
 use rand::Rng;
 
@@ -25,7 +25,7 @@ fn generate_random_not_nan() -> NotNan<f64> {
 }
 
 //make a random egraph that has a loop-free extraction.
-pub fn generate_random_egraph() -> EGraph {
+pub fn generate_random_egraph() -> SerializedEGraph {
     let mut rng = rand::thread_rng();
     let core_node_count = rng.gen_range(1..100) as usize;
     let extra_node_count = rng.gen_range(1..100);
@@ -81,7 +81,7 @@ pub fn generate_random_egraph() -> EGraph {
         }
     }
 
-    let mut egraph = EGraph::default();
+    let mut egraph = SerializedEGraph::default();
 
     for (i, node) in nodes.iter().enumerate() {
         egraph.add_node(id2nid(i), node.clone());
@@ -109,6 +109,7 @@ pub fn generate_random_egraph() -> EGraph {
 #[cfg(feature = "ilp-cbc")]
 fn check_dag_optimal(
     egraph: &EGraph,
+    roots: &[ClassIdx],
     optimal_dag: &[&dyn Extractor],
     others: &[&dyn Extractor],
     optimal_tree_cost: Option<Cost>,
@@ -116,10 +117,10 @@ fn check_dag_optimal(
     let mut optimal_dag_cost: Option<Cost> = None;
 
     for e in optimal_dag {
-        let extract = e.extract(egraph, &egraph.root_eclasses);
-        extract.check(egraph);
-        let dag_cost = extract.dag_cost(egraph, &egraph.root_eclasses);
-        let tree_cost = extract.tree_cost(egraph, &egraph.root_eclasses);
+        let extract = e.extract(egraph, roots);
+        extract.check(egraph, roots);
+        let dag_cost = extract.dag_cost(egraph, roots);
+        let tree_cost = extract.tree_cost(egraph, roots);
         if optimal_dag_cost.is_none() {
             optimal_dag_cost = Some(dag_cost);
             continue;
@@ -141,8 +142,8 @@ fn check_dag_optimal(
 
     if let Some(optimal_dag_cost) = optimal_dag_cost {
         for e in others {
-            let extract = e.extract(egraph, &egraph.root_eclasses);
-            let dag_cost = extract.dag_cost(egraph, &egraph.root_eclasses);
+            let extract = e.extract(egraph, roots);
+            let dag_cost = extract.dag_cost(egraph, roots);
             // The optimal dag should be <= any extractor's dag cost
             assert!(optimal_dag_cost <= dag_cost + EPSILON_ALLOWANCE);
         }
@@ -150,7 +151,7 @@ fn check_dag_optimal(
 }
 
 // Checks the given extractors against each other on the given e-graph.
-fn check_extractors(egraph: &EGraph, extractors: &[&ExtractorDetail]) {
+fn check_extractors(egraph: &EGraph, roots: &[ClassIdx], extractors: &[&ExtractorDetail]) {
     #[cfg(feature = "ilp-cbc")]
     let mut optimal_dag: Vec<&dyn Extractor> = Default::default();
     let mut optimal_tree: Vec<&dyn Extractor> = Default::default();
@@ -168,9 +169,9 @@ fn check_extractors(egraph: &EGraph, extractors: &[&ExtractorDetail]) {
     let mut optimal_tree_cost: Option<Cost> = None;
 
     for e in &optimal_tree {
-        let extract = e.extract(egraph, &egraph.root_eclasses);
-        extract.check(egraph);
-        let tree_cost = extract.tree_cost(egraph, &egraph.root_eclasses);
+        let extract = e.extract(egraph, roots);
+        extract.check(egraph, roots);
+        let tree_cost = extract.tree_cost(egraph, roots);
         if optimal_tree_cost.is_none() {
             optimal_tree_cost = Some(tree_cost);
             continue;
@@ -183,9 +184,9 @@ fn check_extractors(egraph: &EGraph, extractors: &[&ExtractorDetail]) {
     }
 
     for e in &others {
-        let extract = e.extract(egraph, &egraph.root_eclasses);
-        extract.check(egraph);
-        let tree_cost = extract.tree_cost(egraph, &egraph.root_eclasses);
+        let extract = e.extract(egraph, roots);
+        extract.check(egraph, roots);
+        let tree_cost = extract.tree_cost(egraph, roots);
 
         // The optimal tree cost should be <= any extractor's tree cost.
         if let Some(optimal_tree_cost) = optimal_tree_cost {
@@ -194,10 +195,10 @@ fn check_extractors(egraph: &EGraph, extractors: &[&ExtractorDetail]) {
     }
 
     #[cfg(feature = "ilp-cbc")]
-    check_dag_optimal(egraph, &optimal_dag, &others, optimal_tree_cost);
+    check_dag_optimal(egraph, roots, &optimal_dag, &others, optimal_tree_cost);
 }
 
-fn check_optimal_results<I: Iterator<Item = EGraph>>(egraphs: I) {
+fn check_optimal_results<I: Iterator<Item = SerializedEGraph>>(egraphs: I) {
     let extractors = extractors();
     let all: Vec<&ExtractorDetail> = extractors.values().collect();
     let multi_root: Vec<&ExtractorDetail> = extractors
@@ -205,21 +206,21 @@ fn check_optimal_results<I: Iterator<Item = EGraph>>(egraphs: I) {
         .filter(|ed| !ed.single_root_only)
         .collect();
 
-    for mut egraph in egraphs {
-        if egraph.root_eclasses.len() == 1 {
-            check_extractors(&egraph, &all);
+    for egraph in egraphs {
+        let egraph = EGraph::new(egraph);
+        let roots = egraph.roots();
+        if roots.len() == 1 {
+            check_extractors(&egraph, roots, &all);
             continue;
         }
 
         // Extractors which support multiple root e-classes are checked on all roots at once.
-        check_extractors(&egraph, &multi_root);
+        check_extractors(&egraph, roots, &multi_root);
 
         // Additionally, all extractors are checked on each root e-class individually, so that
         // single-root-only extractors are also checked against the optimal extractors.
-        let roots = std::mem::take(&mut egraph.root_eclasses);
-        for root in roots {
-            egraph.root_eclasses = vec![root];
-            check_extractors(&egraph, &all);
+        for &root in roots {
+            check_extractors(&egraph, &[root], &all);
         }
     }
 }
@@ -237,7 +238,7 @@ fn run_on_test_egraphs() {
                 && e.path().extension().and_then(std::ffi::OsStr::to_str) == Some("json")
         })
         .map(|e| e.path().to_string_lossy().into_owned())
-        .map(|e| EGraph::from_json_file(e).unwrap());
+        .map(|e| SerializedEGraph::from_json_file(e).unwrap());
     check_optimal_results(egraphs);
 }
 

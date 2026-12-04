@@ -1,6 +1,4 @@
-use rustc_hash::FxHashMap;
-
-use super::common::UniqueQueue;
+use super::common::{node_cost, UniqueQueue};
 use super::*;
 
 /// A faster bottom up extractor inspired by the faster-greedy-dag extractor.
@@ -18,44 +16,30 @@ use super::*;
 pub struct FasterBottomUpExtractor;
 
 impl Extractor for FasterBottomUpExtractor {
-    fn extract(&self, egraph: &EGraph, _roots: &[ClassId]) -> ExtractionResult {
-        let mut parents = IndexMap::<ClassId, Vec<NodeId>>::with_capacity(egraph.classes().len());
-        let n2c = |nid: &NodeId| egraph.nid_to_cid(nid);
+    fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
         let mut analysis_pending = UniqueQueue::default();
 
-        for class in egraph.classes().values() {
-            parents.insert(class.id.clone(), Vec::new());
-        }
-
-        for class in egraph.classes().values() {
-            for node in &class.nodes {
-                for c in &egraph[node].children {
-                    // compute parents of this enode
-                    parents[n2c(c)].push(node.clone());
-                }
-
+        for class in egraph.classes() {
+            for &node in egraph.nodes(class) {
                 // start the analysis from leaves
-                if egraph[node].is_leaf() {
-                    analysis_pending.insert(node.clone());
+                if egraph.is_leaf(node) {
+                    analysis_pending.insert(node);
                 }
             }
         }
 
         let mut result = ExtractionResult::default();
-        let mut costs = FxHashMap::<ClassId, Cost>::with_capacity_and_hasher(
-            egraph.classes().len(),
-            Default::default(),
-        );
+        let mut costs: Vec<Cost> = vec![INFINITY; egraph.num_classes()];
 
-        while let Some(node_id) = analysis_pending.pop() {
-            let class_id = n2c(&node_id);
-            let node = &egraph[&node_id];
-            let prev_cost = costs.get(class_id).unwrap_or(&INFINITY);
-            let cost = result.node_sum_cost(egraph, node, &costs);
-            if cost < *prev_cost {
-                result.choose(class_id.clone(), node_id.clone());
-                costs.insert(class_id.clone(), cost);
-                analysis_pending.extend(parents[class_id].iter().cloned());
+        while let Some(node) = analysis_pending.pop() {
+            let class = egraph.class_of(node);
+            let prev_cost = costs[class as usize];
+            let child_costs = egraph.children(node).iter().map(|&c| costs[c as usize]);
+            let cost = node_cost(egraph, node, child_costs);
+            if cost < prev_cost {
+                result.choose(class, node);
+                costs[class as usize] = cost;
+                analysis_pending.extend(egraph.parents(class).iter().copied());
             }
         }
 
