@@ -16,7 +16,7 @@ use std::mem;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::common::{BucketQueue, EqcStatus, node_cost};
+use super::common::{node_cost, BucketQueue, EqcStatus};
 use super::*;
 
 pub struct UniformCostSearchOptimizedExtractor;

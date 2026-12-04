@@ -1,4 +1,4 @@
-use crate::{extractors, Extractor, Optimal, EPSILON_ALLOWANCE};
+use crate::{extractors, Extractor, ExtractorDetail, Optimal, EPSILON_ALLOWANCE};
 pub type Cost = NotNan<f64>;
 use egraph_serialize::{EGraph, Node, NodeId};
 use ordered_float::NotNan;
@@ -109,8 +109,8 @@ pub fn generate_random_egraph() -> EGraph {
 #[cfg(feature = "ilp-cbc")]
 fn check_dag_optimal(
     egraph: &EGraph,
-    optimal_dag: &[Box<dyn Extractor>],
-    others: &[Box<dyn Extractor>],
+    optimal_dag: &[&dyn Extractor],
+    others: &[&dyn Extractor],
     optimal_tree_cost: Option<Cost>,
 ) {
     let mut optimal_dag_cost: Option<Cost> = None;
@@ -149,52 +149,78 @@ fn check_dag_optimal(
     }
 }
 
-fn check_optimal_results<I: Iterator<Item = EGraph>>(egraphs: I) {
+// Checks the given extractors against each other on the given e-graph.
+fn check_extractors(egraph: &EGraph, extractors: &[&ExtractorDetail]) {
     #[cfg(feature = "ilp-cbc")]
-    let mut optimal_dag: Vec<Box<dyn Extractor>> = Default::default();
-    let mut optimal_tree: Vec<Box<dyn Extractor>> = Default::default();
-    let mut others: Vec<Box<dyn Extractor>> = Default::default();
+    let mut optimal_dag: Vec<&dyn Extractor> = Default::default();
+    let mut optimal_tree: Vec<&dyn Extractor> = Default::default();
+    let mut others: Vec<&dyn Extractor> = Default::default();
 
-    for (_, ed) in extractors().into_iter() {
+    for ed in extractors {
         match ed.optimal {
             #[cfg(feature = "ilp-cbc")]
-            Optimal::Dag => optimal_dag.push(ed.extractor),
-            Optimal::Tree => optimal_tree.push(ed.extractor),
-            Optimal::Neither => others.push(ed.extractor),
+            Optimal::Dag => optimal_dag.push(ed.extractor.as_ref()),
+            Optimal::Tree => optimal_tree.push(ed.extractor.as_ref()),
+            Optimal::Neither => others.push(ed.extractor.as_ref()),
         }
     }
 
-    for egraph in egraphs {
-        let mut optimal_tree_cost: Option<Cost> = None;
+    let mut optimal_tree_cost: Option<Cost> = None;
 
-        for e in &optimal_tree {
-            let extract = e.extract(&egraph, &egraph.root_eclasses);
-            extract.check(&egraph);
-            let tree_cost = extract.tree_cost(&egraph, &egraph.root_eclasses);
-            if optimal_tree_cost.is_none() {
-                optimal_tree_cost = Some(tree_cost);
-                continue;
-            }
-
-            assert!(
-                (tree_cost.into_inner() - optimal_tree_cost.unwrap().into_inner()).abs()
-                    < EPSILON_ALLOWANCE
-            );
+    for e in &optimal_tree {
+        let extract = e.extract(egraph, &egraph.root_eclasses);
+        extract.check(egraph);
+        let tree_cost = extract.tree_cost(egraph, &egraph.root_eclasses);
+        if optimal_tree_cost.is_none() {
+            optimal_tree_cost = Some(tree_cost);
+            continue;
         }
 
-        for e in &others {
-            let extract = e.extract(&egraph, &egraph.root_eclasses);
-            extract.check(&egraph);
-            let tree_cost = extract.tree_cost(&egraph, &egraph.root_eclasses);
+        assert!(
+            (tree_cost.into_inner() - optimal_tree_cost.unwrap().into_inner()).abs()
+                < EPSILON_ALLOWANCE
+        );
+    }
 
-            // The optimal tree cost should be <= any extractor's tree cost.
-            if let Some(optimal_tree_cost) = optimal_tree_cost {
-                assert!(optimal_tree_cost <= tree_cost + EPSILON_ALLOWANCE);
-            }
+    for e in &others {
+        let extract = e.extract(egraph, &egraph.root_eclasses);
+        extract.check(egraph);
+        let tree_cost = extract.tree_cost(egraph, &egraph.root_eclasses);
+
+        // The optimal tree cost should be <= any extractor's tree cost.
+        if let Some(optimal_tree_cost) = optimal_tree_cost {
+            assert!(optimal_tree_cost <= tree_cost + EPSILON_ALLOWANCE);
+        }
+    }
+
+    #[cfg(feature = "ilp-cbc")]
+    check_dag_optimal(egraph, &optimal_dag, &others, optimal_tree_cost);
+}
+
+fn check_optimal_results<I: Iterator<Item = EGraph>>(egraphs: I) {
+    let extractors = extractors();
+    let all: Vec<&ExtractorDetail> = extractors.values().collect();
+    let multi_root: Vec<&ExtractorDetail> = extractors
+        .values()
+        .filter(|ed| !ed.single_root_only)
+        .collect();
+
+    for mut egraph in egraphs {
+        if egraph.root_eclasses.len() == 1 {
+            check_extractors(&egraph, &all);
+            continue;
         }
 
-        #[cfg(feature = "ilp-cbc")]
-        check_dag_optimal(&egraph, &optimal_dag, &others, optimal_tree_cost);
+        // Extractors which support multiple root e-classes are checked on all roots at once.
+        check_extractors(&egraph, &multi_root);
+
+        // Additionally, all extractors are checked on each root e-class individually, so that
+        // single-root-only extractors are also checked against the optimal extractors.
+        let roots = std::mem::take(&mut egraph.root_eclasses);
+        for root in roots {
+            egraph.root_eclasses = vec![root];
+            check_extractors(&egraph, &all);
+        }
     }
 }
 

@@ -2,7 +2,7 @@ use std::mem;
 
 use rustc_hash::FxHashMap;
 
-use super::common::{BucketQueue, EqcStatus, node_cost};
+use super::common::{node_cost, BucketQueue, EqcStatus};
 use super::*;
 
 // The state associated with a reached e-class over the course of the extraction.
@@ -148,8 +148,8 @@ pub struct TwoPhaseAStarOptimizedExtractor;
 
 impl Extractor for TwoPhaseAStarOptimizedExtractor {
     fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        // TODO: We currently assume there to be only a single root class from which we extract. Add
-        //       a field to the `ExtractorDetail` in `main.rs` where this can be declared.
+        // We only support extracting from a single root class. This is declared via the
+        // `single_root_only` field of this extractor's `ExtractorDetail` in `main.rs`.
         assert_eq!(roots.len(), 1);
         let target = &roots[0];
         let mut top_down = TwoPhaseAStarTopDownExtractor::new(egraph);

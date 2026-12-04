@@ -303,8 +303,8 @@ pub struct InterleavedAStarExtractor;
 
 impl Extractor for InterleavedAStarExtractor {
     fn extract(&self, egraph: &EGraph, roots: &[ClassId]) -> ExtractionResult {
-        // TODO: We currently assume there to be only a single root class from which we extract. Add
-        //       a field to the `ExtractorDetail` in `main.rs` where this can be declared.
+        // We only support extracting from a single root class. This is declared via the
+        // `single_root_only` field of this extractor's `ExtractorDetail` in `main.rs`.
         assert_eq!(roots.len(), 1);
         let target = &roots[0];
         let mut ext = InterleavedAStarExt::new(egraph);

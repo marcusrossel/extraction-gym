@@ -28,6 +28,9 @@ struct ExtractorDetail {
     #[cfg_attr(not(test), allow(dead_code))]
     optimal: Optimal,
     use_for_bench: bool,
+    // Whether the extractor only supports extracting from a single root e-class. Such extractors
+    // must be run with `--single-root` on e-graphs with multiple root e-classes.
+    single_root_only: bool,
 }
 
 fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
@@ -38,6 +41,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::bottom_up::BottomUpExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -46,6 +50,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::bottom_up_optimized::BottomUpOptimizedExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -54,6 +59,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::egg_worklist::EggWorklistExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -62,6 +68,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::faster_bottom_up::FasterBottomUpExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -70,6 +77,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::prio_queue::PrioQueueExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -78,6 +86,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::uniform_cost_search::UniformCostSearchExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -87,6 +96,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                     .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -97,6 +107,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                         .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         (
@@ -105,6 +116,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::a_star_two_phase::TwoPhaseAStarExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: true,
             },
         ),
         (
@@ -114,6 +126,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                     .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: true,
             },
         ),
         (
@@ -122,6 +135,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::a_star_interleaved::InterleavedAStarExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: true,
             },
         ),
         (
@@ -132,6 +146,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                         .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
+                single_root_only: true,
             },
         ),
         (
@@ -140,6 +155,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::faster_greedy_dag::FasterGreedyDagExtractor.boxed(),
                 optimal: Optimal::Neither,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         /*(
@@ -148,6 +164,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::global_greedy_dag::GlobalGreedyDagExtractor.boxed(),
                 optimal: Optimal::Neither,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),*/
         #[cfg(feature = "ilp-cbc")]
@@ -157,6 +174,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::ilp_cbc::CbcExtractorWithTimeout::<10>.boxed(),
                 optimal: Optimal::Dag,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         #[cfg(feature = "ilp-cbc")]
@@ -166,6 +184,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::ilp_cbc::CbcExtractor.boxed(),
                 optimal: Optimal::Dag,
                 use_for_bench: false, // takes >10 hours sometimes
+                single_root_only: false,
             },
         ),
         #[cfg(feature = "ilp-cbc")]
@@ -175,6 +194,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::faster_ilp_cbc::FasterCbcExtractorWithTimeout::<10>.boxed(),
                 optimal: Optimal::Dag,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
         #[cfg(feature = "ilp-cbc")]
@@ -184,6 +204,7 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
                 extractor: extract::faster_ilp_cbc::FasterCbcExtractor.boxed(),
                 optimal: Optimal::Dag,
                 use_for_bench: true,
+                single_root_only: false,
             },
         ),
     ]
@@ -320,6 +341,14 @@ fn main() {
         .get(extractor_name.as_str())
         .with_context(|| format!("Unknown extractor: {extractor_name}"))
         .unwrap();
+
+    let num_roots = egraph.root_eclasses.len();
+    if extractor_detail.single_root_only && !single_root && num_roots > 1 {
+        panic!(
+            "Extractor `{extractor_name}` only supports a single root e-class, but `{filename}` \
+             has {num_roots}. Pass `--single-root` to run it on each root e-class separately."
+        );
+    }
 
     let benchmark = Benchmark {
         extractor_name,
