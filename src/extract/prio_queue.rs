@@ -1,72 +1,66 @@
+// Dijkstra-style extraction over the whole e-graph: starting from every leaf, it resolves every
+// e-class once, cheapest first, regardless of the roots. Unlike UCS, it neither restricts itself to
+// the e-classes reachable from the roots nor stops once they are resolved.
+//
+// It uses the same engineering as the A* and UCS extractors (see `optimizations.md`): delay counters
+// per child occurrence (#1.2), the cost carried in the queue entry (#1.3), and the bucket queue
+// (#1.4). As it touches the whole e-graph anyway, its state is kept in arrays rather than hash maps
+// (unlike #3.1), and it uses the e-graph's parent lists rather than collecting its own, like
+// `egg-worklist`.
+
 use std::iter;
 
-use rustc_hash::FxHashSet;
-
-use super::common::{node_cost, PrioQueue};
+use super::common::{node_cost, BucketQueue};
 use super::*;
 
 pub struct PrioQueueExtractor;
 
 impl Extractor for PrioQueueExtractor {
     fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
-        let mut parents: Vec<Vec<NodeIdx>> = vec![Vec::new(); egraph.num_classes()];
-        let mut analysis_pending: PrioQueue<NodeIdx, Cost> = PrioQueue::new();
-
-        // counts how many child classes of this node still require to be constructed
-        // (it counts multiple references to the same e-class only once)
-        let mut child_counter: Vec<usize> = vec![0; egraph.num_nodes()];
-
-        let mut result = ExtractionResult::default();
-        let mut costs: Vec<Option<Cost>> = vec![None; egraph.num_classes()];
-
+        // For each e-node, the number of child occurrences whose e-class is not resolved yet. The
+        // e-graph lists an e-node as a parent once per child occurrence, so resolving a child
+        // e-class decrements the delay once for each time that e-class was counted.
+        let mut delay: Vec<u32> = vec![0; egraph.num_nodes()];
+        let mut queue: BucketQueue<NodeIdx> = BucketQueue::new();
         for class in egraph.classes() {
             for &node in egraph.nodes(class) {
-                let child_classes: FxHashSet<ClassIdx> =
-                    egraph.children(node).iter().copied().collect();
-
-                child_counter[node as usize] = child_classes.len();
-
-                for c in child_classes {
-                    parents[c as usize].push(node);
-                }
-
+                let num_children = egraph.children(node).len();
+                delay[node as usize] = num_children as u32;
                 // start the analysis from leaves
-                if egraph.is_leaf(node) {
-                    let cost = node_cost(egraph, node, iter::empty());
-                    analysis_pending.insert(node, cost);
+                if num_children == 0 {
+                    queue.push(node_cost(egraph, node, iter::empty()), node);
                 }
             }
         }
 
-        while let Some((node, _cost)) = analysis_pending.pop() {
+        let mut result = ExtractionResult::default();
+        let mut costs: Vec<Option<Cost>> = vec![None; egraph.num_classes()];
+
+        // The queue is ordered by bottom-up cost, so an e-node's priority is its cost.
+        while let Some((node, cost)) = queue.pop_with_cost() {
             let class = egraph.class_of(node);
             if costs[class as usize].is_some() {
                 continue;
             }
 
-            let child_costs = egraph.children(node).iter();
-            let cost = node_cost(
-                egraph,
-                node,
-                child_costs.map(|&c| costs[c as usize].unwrap_or(INFINITY)),
-            );
             result.choose(class, node);
             costs[class as usize] = Some(cost);
-            for &p in &parents[class as usize] {
-                if costs[egraph.class_of(p) as usize].is_some() {
+            for &parent in egraph.parents(class) {
+                // A parent whose e-class is already resolved cannot become its minimal e-node.
+                if costs[egraph.class_of(parent) as usize].is_some() {
                     continue;
                 }
 
-                let ctr = &mut child_counter[p as usize];
-                *ctr -= 1;
-                if *ctr == 0 {
-                    let child_costs = egraph.children(p).iter();
+                let delay = &mut delay[parent as usize];
+                *delay -= 1;
+                if *delay == 0 {
+                    let child_costs = egraph.children(parent).iter();
                     let cost = node_cost(
                         egraph,
-                        p,
-                        child_costs.map(|&c| costs[c as usize].unwrap_or(INFINITY)),
+                        parent,
+                        child_costs.map(|&c| costs[c as usize].unwrap()),
                     );
-                    analysis_pending.insert(p, cost);
+                    queue.push(cost, parent);
                 }
             }
         }

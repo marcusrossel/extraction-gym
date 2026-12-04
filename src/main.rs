@@ -81,6 +81,17 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
+            "uniform-cost-search-no-parents",
+            ExtractorDetail {
+                extractor:
+                    extract::uniform_cost_search_no_parents::UniformCostSearchNoParentsExtractor
+                        .boxed(),
+                optimal: Optimal::Tree,
+                use_for_bench: true,
+                single_root_only: false,
+            },
+        ),
+        (
             "a-star-two-phase",
             ExtractorDetail {
                 extractor: extract::a_star_two_phase::TwoPhaseAStarExtractor.boxed(),
@@ -90,9 +101,30 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
+            "a-star-two-phase-no-parents",
+            ExtractorDetail {
+                extractor: extract::a_star_two_phase_no_parents::TwoPhaseAStarNoParentsExtractor
+                    .boxed(),
+                optimal: Optimal::Tree,
+                use_for_bench: true,
+                single_root_only: true,
+            },
+        ),
+        (
             "a-star-interleaved",
             ExtractorDetail {
                 extractor: extract::a_star_interleaved::InterleavedAStarExtractor.boxed(),
+                optimal: Optimal::Tree,
+                use_for_bench: true,
+                single_root_only: true,
+            },
+        ),
+        (
+            "a-star-interleaved-no-parents",
+            ExtractorDetail {
+                extractor:
+                    extract::a_star_interleaved_no_parents::InterleavedAStarNoParentsExtractor
+                        .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
                 single_root_only: true,

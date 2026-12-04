@@ -6,7 +6,9 @@ pub use crate::*;
 pub use egraph::*;
 
 pub mod a_star_interleaved;
+pub mod a_star_interleaved_no_parents;
 pub mod a_star_two_phase;
+pub mod a_star_two_phase_no_parents;
 pub mod bottom_up;
 pub(crate) mod common;
 pub mod egg_worklist;
@@ -22,6 +24,7 @@ pub mod ilp_cbc;
 pub mod prio_queue;
 pub(crate) mod serialized;
 pub mod uniform_cost_search;
+pub mod uniform_cost_search_no_parents;
 
 // Allowance for floating point values to be considered equal
 pub const EPSILON_ALLOWANCE: f64 = 0.00001;

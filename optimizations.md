@@ -1,16 +1,17 @@
 # Engineering of the Compared Extractors
 
-We compare `egg-worklist` (egg's extractor), uniform cost search and the two A\* extractors. To make
-the comparison measure the algorithms rather than how carefully each one was written, they share the
-same implementation-level optimizations wherever the algorithm allows. This note records what is in
-the code and why, what was tried and dropped, and what is still open.
+We compare `egg-worklist` (egg's extractor), `prio-queue` (Dijkstra-style extraction over the whole
+e-graph), uniform cost search and the two A\* extractors. To make the comparison measure the
+algorithms rather than how carefully each one was written, they share the same implementation-level
+optimizations wherever the algorithm allows. This note records what is in the code and why, what was
+tried and dropped, and what is still open.
 
 The most important one is not in the extractors at all: the gym hands every extractor an indexed
 e-graph. Beyond that, the A\* extractors (`a_star_interleaved.rs`, `a_star_two_phase.rs`) and
 uniform cost search (`uniform_cost_search.rs`) share the optimizations in section 1. `egg-worklist`
-(`egg_worklist.rs`) gets those that fit its algorithm; see its own section. Sections 2 and 3 list
-ideas that were tried and dropped. Code comments refer to these sections by their labels, such as
-`#1.2`.
+(`egg_worklist.rs`) and `prio-queue` (`prio_queue.rs`) get those that fit their algorithms; see
+their own sections. Sections 2 and 3 list ideas that were tried and dropped. Code comments refer to
+these sections by their labels, such as `#1.2`.
 
 None of the kept optimizations changes what the extractors compute. A\* and UCS resolve the same
 e-classes the plain algorithms would, and `egg-worklist` makes the same choices as egg. Only the
@@ -113,14 +114,56 @@ waits for all of its children, and e-classes are resolved cheapest first. What i
 
 Matching the engineering of A\* and UCS made `egg-worklist` about 4× faster than a direct port, and
 the indexed e-graph made it about 5× faster again. Both changed the comparison considerably. On the
-main suites, extracting each root separately, A\* and UCS went from about 21× faster than
-`egg-worklist` in total, to about 5.5×, to about 3.3× now. Interleaved A\* is far ahead on `flexc`
-(about 45×), ahead on `herbie`, `babble` and `eggcc-bril`, and slower on `egg`, `diospyros`,
-`lean-egg`, `rover`, `tensat` and `impress`.
+main suites, A\* and UCS went from about 21× faster than `egg-worklist` in total, to about 5.5×, to
+about 3.3× now. Interleaved A\* is far ahead on `flexc` (about 45×), ahead on `herbie`, `babble` and
+`eggcc-bril`, and slower on `egg`, `diospyros`, `lean-egg`, `rover`, `tensat` and `impress`.
 
-Extracting each root separately matters a lot here: `egg-worklist` computes the whole e-graph for
-every root, and `flexc`, `babble` and `herbie` have dozens of roots per e-graph. If `egg-worklist`
-runs once per e-graph instead, while A\* still runs once per root, A\* is about 5× slower in total.
+`egg-worklist` always computes costs for the whole e-graph, whatever the root, while A\* and UCS
+only explore what the root needs. Their lead comes from `flexc`, `herbie` and `babble`, whose
+e-graphs contain dozens of roots each, so a single root typically needs only part of its e-graph.
+
+## What `prio-queue` does
+
+`prio-queue` is Dijkstra-style extraction over the whole e-graph: starting from every leaf, it
+resolves every e-class once, cheapest first, regardless of the root. It is what UCS does, without
+restricting itself to the e-classes the root can reach and without stopping early.
+
+It uses #1.2, #1.3 and #1.4. Like `egg-worklist`, it keeps its state in arrays rather than hash
+maps, and it uses the e-graph's parent lists rather than collecting its own, since it touches the
+whole e-graph anyway. This made it about 4.7× faster in total on the main suites (2.6–9× per
+suite). The exception is `constructed`, which got about 10% slower: its thousands of distinct costs
+are the bucket queue's weak spot (#1.4). Tree costs are unchanged; this was checked on every data
+file. Because the bucket queue orders ties differently, it sometimes picks another, equally cheap
+e-node.
+
+Against `egg-worklist`, it is about even: 0.86× in total on the main suites, and 1.03× with equal
+weight per suite. It trades `egg-worklist`'s re-evaluations (1–6 per e-node on these suites) for a
+higher cost per e-node (about 10–50 ns, against 3–12 ns per `egg-worklist` evaluation), and the
+balance goes either way. On suites where a root reaches the whole e-graph, it is 2–3× faster than
+UCS, which does the same work there with bookkeeping kept proportional to what it explores.
+
+## Variants without their own parent lists (`-no-parents`)
+
+UCS and both A\* extractors also exist as `-no-parents` versions. These don't collect the parents
+of each reached e-class during the search. When an e-class is resolved, they walk the e-graph's
+parent list for it instead, and skip the e-nodes they haven't visited (those without a delay
+counter).
+
+This saves a parent list per reached e-class and a push per visited child occurrence. But the
+e-graph's lists contain every parent in the e-graph, including those the search never visits, so
+which effect wins depends on how much of the e-graph an extraction explores:
+
+- In total time on the main suites, the `-no-parents` versions are faster by 7% (UCS), 12%
+  (two-phase A\*) and 10% (interleaved A\*). Over roots where either version takes at least 100 µs,
+  they are 6–9% faster in the geometric mean, and faster on about three quarters of those roots.
+- Small extractions in e-graphs with widely shared e-classes get slower. On `herbie`, whose roots
+  typically take about 25 µs and whose e-classes have up to thousands of parents, the `-no-parents`
+  versions are 1.5–1.9× slower in the geometric mean over all roots. Interleaved A\* is also about
+  13% slower on `rover`, where it explores only a small part of e-graphs whose most shared e-classes
+  have tens of thousands of parents.
+
+As UCS gains slightly more than interleaved A\*, interleaved A\* is 0.97× as fast as UCS in total
+on the main suites with both `-no-parents`, against 0.94× with both keeping their own lists.
 
 ## 2. Tried and dropped: search-space pruning
 
@@ -195,8 +238,8 @@ the same optimal costs. The baseline those numbers are relative to no longer exi
 set still contained duplicate files that have since been removed, so these figures are not current
 measurements.
 
-The figures for `egg-worklist`, the indexed e-graph and the re-measured ideas are newer (December
-2026). They were measured on a Mac, not under `benchmode.py`, as the median of three runs, with each
+The figures for `egg-worklist`, `prio-queue`, the `-no-parents` variants, the indexed e-graph and
+the re-measured ideas are newer (December 2026). They were measured on a Mac, not under `benchmode.py`, as the median of three runs, with each
 root of an e-graph extracted separately as in our comparison runs. The versions being compared
 alternated file by file. Single repetitions vary by 2–3% in total time, so differences of that size
 are noise. The current ratios between the four extractors come from a single such run.

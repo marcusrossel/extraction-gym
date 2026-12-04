@@ -1,47 +1,8 @@
-use std::cmp::{Ord, Ordering};
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use rustc_hash::FxHashSet;
 
 use super::{Cost, EGraph, NodeIdx};
-
-// Takes the `Ord` from U, but reverses it.
-#[derive(PartialEq, Eq, Debug)]
-struct WithOrdRev<T: Eq, U: Ord>(pub T, pub U);
-
-impl<T: Eq, U: Ord> Ord for WithOrdRev<T, U> {
-    #[inline]
-    fn cmp(&self, other: &Self) -> Ordering {
-        // It's the other way around, because we want a min-heap!
-        other.1.cmp(&self.1)
-    }
-}
-
-impl<T: Eq, U: Ord> PartialOrd for WithOrdRev<T, U> {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-pub(crate) struct PrioQueue<T: Eq, C: Ord>(BinaryHeap<WithOrdRev<T, C>>);
-
-impl<T: Eq, C: Ord> PrioQueue<T, C> {
-    #[inline]
-    pub fn new() -> Self {
-        PrioQueue(BinaryHeap::new())
-    }
-
-    #[inline]
-    pub fn pop(&mut self) -> Option<(T, C)> {
-        self.0.pop().map(|WithOrdRev(t, c)| (t, c))
-    }
-
-    #[inline]
-    pub fn insert(&mut self, t: T, c: C) {
-        self.0.push(WithOrdRev(t, c));
-    }
-}
 
 /// A bucketed min-priority queue backed by `BTreeMap<Cost, Vec<T>>`.
 pub(crate) struct BucketQueue<T>(BTreeMap<Cost, Vec<T>>);
