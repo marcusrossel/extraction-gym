@@ -1,4 +1,9 @@
-// Optimized `UniformCostSearchExtractor` (see `a_star_optimizations.md`):
+// Uniform cost search with early termination: Phase 1 traverses the e-graph from the root e-classes
+// in BFS order, and Phase 2 resolves e-classes cheapest-first, stopping as soon as all root
+// e-classes are resolved (instead of resolving every reachable e-class).
+//
+// It uses the same engineering improvements as the optimized A* extractors (see
+// `a_star_optimizations.md`), so that comparisons with them are not skewed by implementation:
 // - #2.1: Delay-counter `node_delay: FxHashMap<u32, u32>` (no per-node `FxHashSet` child
 //         deduplication; evaluates `node_cost` once when `delay` reaches 0 so non-additive cost
 //         functions are supported directly).
@@ -8,8 +13,6 @@
 //         `FxHashMap<u32, u32>` and `FxHashMap<&ClassId, EqcStatus>` (avoids repeated
 //         `egraph.nodes` SipHash lookups and `ClassId`/`NodeId` clones).
 // - #4.4: Bucketed `BTreeMap<Cost, Vec<u32>>` priority queue (replaces `BinaryHeap` + `PrioQueue`).
-// - Algorithmic: Early termination in Phase 2 once all root e-classes are resolved (matching A*'s
-//         stopping condition while preserving multi-root support).
 
 use std::collections::VecDeque;
 use std::mem;

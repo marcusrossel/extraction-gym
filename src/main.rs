@@ -45,15 +45,6 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
-            "bottom-up-optimized",
-            ExtractorDetail {
-                extractor: extract::bottom_up_optimized::BottomUpOptimizedExtractor.boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-                single_root_only: false,
-            },
-        ),
-        (
             "egg-worklist",
             ExtractorDetail {
                 extractor: extract::egg_worklist::EggWorklistExtractor.boxed(),
@@ -75,25 +66,6 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             "prio-queue",
             ExtractorDetail {
                 extractor: extract::prio_queue::PrioQueueExtractor.boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-                single_root_only: false,
-            },
-        ),
-        (
-            "uniform-cost-search",
-            ExtractorDetail {
-                extractor: extract::uniform_cost_search::UniformCostSearchExtractor.boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-                single_root_only: false,
-            },
-        ),
-        (
-            "uniform-cost-search-early-termination",
-            ExtractorDetail {
-                extractor: extract::uniform_cost_search_early_termination::UniformCostSearchEarlyTerminationExtractor
-                    .boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
                 single_root_only: false,

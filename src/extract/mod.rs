@@ -9,7 +9,6 @@ pub mod a_star_interleaved_optimized;
 pub mod a_star_two_phase;
 pub mod a_star_two_phase_optimized;
 pub mod bottom_up;
-pub mod bottom_up_optimized;
 pub(crate) mod common;
 pub mod egg_worklist;
 pub mod faster_bottom_up;
@@ -21,8 +20,6 @@ pub mod greedy_dag;
 #[cfg(feature = "ilp-cbc")]
 pub mod ilp_cbc;
 pub mod prio_queue;
-pub mod uniform_cost_search;
-pub mod uniform_cost_search_early_termination;
 pub mod uniform_cost_search_optimized;
 
 // Allowance for floating point values to be considered equal

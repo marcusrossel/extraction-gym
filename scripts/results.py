@@ -17,12 +17,9 @@ DEFAULT_OUTPUT_DIR: Path = REPO_ROOT / "output"
 # Extractors expected to produce identical optimal tree costs (matches Optimal::Tree in src/main.rs).
 TREE_EXTRACTORS: tuple[str, ...] = (
     "bottom-up",
-    "bottom-up-optimized",
     "egg-worklist",
     "faster-bottom-up",
     "prio-queue",
-    "uniform-cost-search",
-    "uniform-cost-search-early-termination",
     "uniform-cost-search-optimized",
     "a-star-two-phase",
     "a-star-two-phase-optimized",
