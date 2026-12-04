@@ -49,6 +49,14 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
+            "egg-worklist",
+            ExtractorDetail {
+                extractor: extract::egg_worklist::EggWorklistExtractor.boxed(),
+                optimal: Optimal::Tree,
+                use_for_bench: true,
+            },
+        ),
+        (
             "faster-bottom-up",
             ExtractorDetail {
                 extractor: extract::faster_bottom_up::FasterBottomUpExtractor.boxed(),
@@ -57,26 +65,9 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
-            "faster-bottom-up-optimized",
-            ExtractorDetail {
-                extractor: extract::faster_bottom_up_optimized::FasterBottomUpOptimizedExtractor
-                    .boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-            },
-        ),
-        (
             "prio-queue",
             ExtractorDetail {
                 extractor: extract::prio_queue::PrioQueueExtractor.boxed(),
-                optimal: Optimal::Tree,
-                use_for_bench: true,
-            },
-        ),
-        (
-            "prio-queue-optimized",
-            ExtractorDetail {
-                extractor: extract::prio_queue_optimized::PrioQueueOptimizedExtractor.boxed(),
                 optimal: Optimal::Tree,
                 use_for_bench: true,
             },
@@ -147,15 +138,6 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             "faster-greedy-dag",
             ExtractorDetail {
                 extractor: extract::faster_greedy_dag::FasterGreedyDagExtractor.boxed(),
-                optimal: Optimal::Neither,
-                use_for_bench: true,
-            },
-        ),
-        (
-            "faster-greedy-dag-optimized",
-            ExtractorDetail {
-                extractor: extract::faster_greedy_dag_optimized::FasterGreedyDagOptimizedExtractor
-                    .boxed(),
                 optimal: Optimal::Neither,
                 use_for_bench: true,
             },

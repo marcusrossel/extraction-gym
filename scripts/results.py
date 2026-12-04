@@ -18,10 +18,9 @@ DEFAULT_OUTPUT_DIR: Path = REPO_ROOT / "output"
 TREE_EXTRACTORS: tuple[str, ...] = (
     "bottom-up",
     "bottom-up-optimized",
+    "egg-worklist",
     "faster-bottom-up",
-    "faster-bottom-up-optimized",
     "prio-queue",
-    "prio-queue-optimized",
     "uniform-cost-search",
     "uniform-cost-search-early-termination",
     "uniform-cost-search-optimized",
