@@ -1,32 +1,27 @@
-// Uniform cost search with early termination: Phase 1 traverses the e-graph from the root e-classes
-// in BFS order, and Phase 2 resolves e-classes cheapest-first, stopping as soon as all root
-// e-classes are resolved (instead of resolving every reachable e-class).
-//
-// It uses the same engineering improvements as the A* extractors (see `optimizations.md`), so that
-// comparisons with them are not skewed by implementation:
-// - #1.1: Per-extraction state in sparse maps keyed by the `EGraph`'s e-class and e-node
-//         indices (`FxHashMap<NodeIdx, u32>` and `FxHashMap<ClassIdx, EqcStatus>`), so that it
-//         stays proportional to the explored part of the e-graph.
-// - #1.2: Delay-counter `node_delay: FxHashMap<NodeIdx, u32>` (no per-node `FxHashSet` child
-//         deduplication; evaluates `node_cost` once when `delay` reaches 0 so non-additive cost
-//         functions are supported directly).
-// - #1.3: Use `bottom_up_cost` directly from the priority queue payload (leaves skip `node_delay`,
-//         and pops do not re-evaluate child costs).
-// - #1.4: Bucketed `BTreeMap<Cost, Vec<NodeIdx>>` priority queue (replaces `BinaryHeap`).
+// Uniform cost search with early termination, as in `uniform_cost_search.rs`, except that it does
+// not collect the parents of each reached e-class during the search. When an e-class is resolved,
+// it walks the e-graph's parent list of that e-class instead, and skips the e-nodes it has not
+// visited (those without a delay counter). It shares all other engineering with
+// `uniform_cost_search.rs`.
 
 use std::collections::VecDeque;
-use std::{iter, mem};
+use std::iter;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::common::{node_cost, BucketQueue, EqcStatus};
+use super::common::{node_cost, BucketQueue};
 use super::*;
 
 pub struct UniformCostSearchExtractor;
 
 impl Extractor for UniformCostSearchExtractor {
     fn extract(&self, egraph: &EGraph, roots: &[ClassIdx]) -> ExtractionResult {
-        let mut eqc_state: FxHashMap<ClassIdx, EqcStatus> = Default::default();
+        // For each reached e-class, its cost once it is resolved.
+        let mut eqc_cost: FxHashMap<ClassIdx, Option<Cost>> = Default::default();
+        // For each visited branch e-node, the number of child occurrences whose e-class is not
+        // resolved yet. The e-graph lists an e-node as a parent once per child occurrence, so
+        // resolving a child e-class decrements the delay once for each time that e-class was
+        // counted.
         let mut node_delay: FxHashMap<NodeIdx, u32> = Default::default();
         let mut analysis_pending: BucketQueue<NodeIdx> = BucketQueue::new();
         let mut queue: VecDeque<ClassIdx> = VecDeque::new();
@@ -34,13 +29,13 @@ impl Extractor for UniformCostSearchExtractor {
         let mut root_set: FxHashSet<ClassIdx> = Default::default();
         let single_root = if roots.len() == 1 {
             let root = roots[0];
-            eqc_state.insert(root, EqcStatus::Parents(Vec::new()));
+            eqc_cost.insert(root, None);
             queue.push_back(root);
             Some(root)
         } else {
             for &root in roots {
                 if root_set.insert(root) {
-                    eqc_state.insert(root, EqcStatus::Parents(Vec::new()));
+                    eqc_cost.insert(root, None);
                     queue.push_back(root);
                 }
             }
@@ -54,11 +49,11 @@ impl Extractor for UniformCostSearchExtractor {
                 } else {
                     let children = egraph.children(node);
                     for &child in children {
-                        match eqc_state.get_mut(&child) {
-                            Some(EqcStatus::Parents(parents)) => parents.push(node),
-                            Some(EqcStatus::Resolved(_)) => unreachable!(),
+                        match eqc_cost.get(&child) {
+                            Some(None) => {}
+                            Some(Some(_)) => unreachable!(),
                             None => {
-                                eqc_state.insert(child, EqcStatus::Parents(vec![node]));
+                                eqc_cost.insert(child, None);
                                 queue.push_back(child);
                             }
                         }
@@ -71,11 +66,11 @@ impl Extractor for UniformCostSearchExtractor {
         let mut result = ExtractionResult::default();
         while let Some((node, resolved_cost)) = analysis_pending.pop_with_cost() {
             let class = egraph.class_of(node);
-            let status = eqc_state.get_mut(&class).unwrap();
-            if matches!(status, EqcStatus::Resolved(_)) {
+            let cost = eqc_cost.get_mut(&class).unwrap();
+            if cost.is_some() {
                 continue;
             }
-            let prev = mem::replace(status, EqcStatus::Resolved(resolved_cost));
+            *cost = Some(resolved_cost);
             result.choose(class, node);
             match single_root {
                 Some(target) => {
@@ -89,22 +84,23 @@ impl Extractor for UniformCostSearchExtractor {
                     }
                 }
             }
-            if let EqcStatus::Parents(parents) = prev {
-                for parent in parents {
-                    let delay = node_delay.get_mut(&parent).unwrap();
-                    *delay -= 1;
-                    if *delay == 0 {
-                        if matches!(eqc_state[&egraph.class_of(parent)], EqcStatus::Resolved(_)) {
-                            continue;
-                        }
-                        let child_costs = egraph.children(parent).iter();
-                        let cost = node_cost(
-                            egraph,
-                            parent,
-                            child_costs.map(|child| eqc_state[child].resolved_cost()),
-                        );
-                        analysis_pending.push(cost, parent);
+            for &parent in egraph.parents(class) {
+                // Parents which were not visited have no delay counter.
+                let Some(delay) = node_delay.get_mut(&parent) else {
+                    continue;
+                };
+                *delay -= 1;
+                if *delay == 0 {
+                    if eqc_cost[&egraph.class_of(parent)].is_some() {
+                        continue;
                     }
+                    let child_costs = egraph.children(parent).iter();
+                    let cost = node_cost(
+                        egraph,
+                        parent,
+                        child_costs.map(|child| eqc_cost[child].unwrap()),
+                    );
+                    analysis_pending.push(cost, parent);
                 }
             }
         }
