@@ -97,7 +97,7 @@ impl<'a> TwoPhaseAStarBottomUpExtractor<'a> {
             eqc_state: top_down.eqc_state,
             node_delay: top_down.node_delay,
             queue: top_down.leaves,
-            result: Default::default(),
+            result: ExtractionResult::new(top_down.egraph),
         }
     }
 

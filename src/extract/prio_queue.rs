@@ -33,7 +33,7 @@ impl Extractor for PrioQueueExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         let mut costs: Vec<Option<Cost>> = vec![None; egraph.num_classes()];
 
         // The queue is ordered by bottom-up cost, so an e-node's priority is its cost.

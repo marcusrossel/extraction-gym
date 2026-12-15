@@ -37,12 +37,15 @@ pub trait Extractor: Sync {
     }
 }
 
-/// The e-node chosen for each e-class. Extractors only need to choose e-nodes for the e-classes
-/// reachable from the roots, so this is a sparse map rather than an array over all e-classes.
-#[derive(Default, Clone)]
+/// The e-node chosen for each e-class, indexed by `ClassIdx`. Extractors only need to choose
+/// e-nodes for the e-classes reachable from the roots; the others are left unchosen.
+#[derive(Clone)]
 pub struct ExtractionResult {
-    pub choices: FxHashMap<ClassIdx, NodeIdx>,
+    /// `NO_CHOICE` marks an e-class without a chosen e-node.
+    choices: Vec<NodeIdx>,
 }
+
+const NO_CHOICE: NodeIdx = NodeIdx::MAX;
 
 #[derive(Clone, Copy)]
 enum Status {
@@ -51,20 +54,52 @@ enum Status {
 }
 
 impl ExtractionResult {
+    /// An extraction result for `egraph` in which no e-class has a chosen e-node yet.
+    pub fn new(egraph: &EGraph) -> Self {
+        ExtractionResult {
+            choices: vec![NO_CHOICE; egraph.num_classes()],
+        }
+    }
+
+    /// The e-node chosen for `class`, if any.
+    #[inline]
+    pub fn get(&self, class: ClassIdx) -> Option<NodeIdx> {
+        match self.choices[class as usize] {
+            NO_CHOICE => None,
+            node => Some(node),
+        }
+    }
+
+    /// The e-node chosen for `class`; panics if there is none.
+    #[inline]
+    fn chosen(&self, class: ClassIdx) -> NodeIdx {
+        self.get(class)
+            .unwrap_or_else(|| panic!("no e-node chosen for e-class {class}"))
+    }
+
+    /// All `(class, node)` pairs with a chosen e-node, in order of `ClassIdx`.
+    pub fn iter(&self) -> impl Iterator<Item = (ClassIdx, NodeIdx)> + '_ {
+        self.choices
+            .iter()
+            .enumerate()
+            .filter(|&(_, &node)| node != NO_CHOICE)
+            .map(|(class, &node)| (class as ClassIdx, node))
+    }
+
     pub fn check(&self, egraph: &EGraph, roots: &[ClassIdx]) {
         // should be a root
         assert!(!roots.is_empty());
 
         // All roots should be selected.
         for root in roots {
-            assert!(self.choices.contains_key(root));
+            assert!(self.get(*root).is_some());
         }
 
         // No cycles
         assert!(self.find_cycles(egraph, roots).is_empty());
 
         // Nodes should match the class they are selected into.
-        for (&class, &node) in &self.choices {
+        for (class, node) in self.iter() {
             assert!(egraph.class_of(node) == class);
         }
 
@@ -75,13 +110,14 @@ impl ExtractionResult {
             if !visited.insert(class) {
                 continue;
             }
-            assert!(self.choices.contains_key(&class));
-            todo.extend_from_slice(egraph.children(self.choices[&class]));
+            todo.extend_from_slice(egraph.children(self.chosen(class)));
         }
     }
 
+    #[inline]
     pub fn choose(&mut self, class: ClassIdx, node: NodeIdx) {
-        self.choices.insert(class, node);
+        debug_assert_ne!(node, NO_CHOICE);
+        self.choices[class as usize] = node;
     }
 
     pub fn find_cycles(&self, egraph: &EGraph, roots: &[ClassIdx]) -> Vec<ClassIdx> {
@@ -105,7 +141,7 @@ impl ExtractionResult {
             Some(Status::Doing) => cycles.push(class),
             None => {
                 status.insert(class, Status::Doing);
-                for &child in egraph.children(self.choices[&class]) {
+                for &child in egraph.children(self.chosen(class)) {
                     self.cycle_dfs(egraph, child, status, cycles)
                 }
                 status.insert(class, Status::Done);
@@ -129,7 +165,7 @@ impl ExtractionResult {
                 cost += *c;
                 continue;
             }
-            let node = self.choices[&class];
+            let node = self.chosen(class);
             let inner = egraph.cost(node) + self.tree_cost_rec(egraph, egraph.children(node), memo);
             memo.insert(class, inner);
             cost += inner;
@@ -143,7 +179,7 @@ impl ExtractionResult {
         let mut visited: FxHashSet<ClassIdx> = Default::default();
         let mut todo: Vec<ClassIdx> = roots.to_vec();
         while let Some(class) = todo.pop() {
-            let node = self.choices[&class];
+            let node = self.chosen(class);
             if !visited.insert(class) {
                 continue;
             }

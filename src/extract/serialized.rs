@@ -23,28 +23,21 @@ impl SerializedExtractionResult {
     pub fn from_indexed(egraph: &EGraph, result: &ExtractionResult) -> Self {
         SerializedExtractionResult {
             choices: result
-                .choices
                 .iter()
-                .map(|(&class, &node)| {
-                    (egraph.class_id(class).clone(), egraph.node_id(node).clone())
-                })
+                .map(|(class, node)| (egraph.class_id(class).clone(), egraph.node_id(node).clone()))
                 .collect(),
         }
     }
 
     pub fn to_indexed(&self, egraph: &EGraph) -> ExtractionResult {
-        ExtractionResult {
-            choices: self
-                .choices
-                .iter()
-                .map(|(class, node)| {
-                    (
-                        egraph.class_idx(class).unwrap(),
-                        egraph.node_idx(node).unwrap(),
-                    )
-                })
-                .collect(),
+        let mut result = ExtractionResult::new(egraph);
+        for (class, node) in &self.choices {
+            result.choose(
+                egraph.class_idx(class).unwrap(),
+                egraph.node_idx(node).unwrap(),
+            );
         }
+        result
     }
 
     pub fn check(&self, egraph: &SerializedEGraph) {

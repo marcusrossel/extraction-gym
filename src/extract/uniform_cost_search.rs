@@ -63,7 +63,7 @@ impl Extractor for UniformCostSearchExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         while let Some((node, resolved_cost)) = analysis_pending.pop_with_cost() {
             let class = egraph.class_of(node);
             let cost = eqc_cost.get_mut(&class).unwrap();

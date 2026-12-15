@@ -28,7 +28,7 @@ impl Extractor for FasterBottomUpExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         let mut costs: Vec<Cost> = vec![INFINITY; egraph.num_classes()];
 
         while let Some(node) = analysis_pending.pop() {

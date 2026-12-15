@@ -46,7 +46,7 @@ impl<'a> InterleavedAStarExt<'a> {
             queue: BucketQueue::new(),
             node_delay: Default::default(),
             eqc_state: Default::default(),
-            result: Default::default(),
+            result: ExtractionResult::new(egraph),
         }
     }
 

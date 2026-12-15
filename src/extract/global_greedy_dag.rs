@@ -194,7 +194,7 @@ impl Extractor for GlobalGreedyDagExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         for (class, term) in best_in_class {
             result.choose(class, termdag.info[term].node);
         }

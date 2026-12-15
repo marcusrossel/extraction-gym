@@ -86,7 +86,7 @@ impl Extractor for EggWorklistExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         for class in egraph.classes() {
             if costs[class as usize].is_some() {
                 result.choose(class, choices[class as usize]);

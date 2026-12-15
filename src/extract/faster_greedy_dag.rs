@@ -98,7 +98,7 @@ impl Extractor for FasterGreedyDagExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         let mut costs = FxHashMap::<ClassIdx, CostSet>::with_capacity_and_hasher(
             egraph.num_classes(),
             Default::default(),

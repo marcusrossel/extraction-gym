@@ -62,7 +62,7 @@ impl Extractor for GreedyDagExtractor {
             }
         }
 
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         for (cid, cost_set) in costs {
             result.choose(cid, cost_set.choice);
         }

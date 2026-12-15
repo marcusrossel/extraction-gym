@@ -4,7 +4,7 @@ use super::*;
 pub struct BottomUpExtractor;
 impl Extractor for BottomUpExtractor {
     fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
-        let mut result = ExtractionResult::default();
+        let mut result = ExtractionResult::new(egraph);
         let mut costs: Vec<Cost> = vec![INFINITY; egraph.num_classes()];
         let mut did_something = false;
 
