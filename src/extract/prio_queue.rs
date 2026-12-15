@@ -4,8 +4,8 @@
 //
 // It uses the same engineering as the A* and UCS extractors (see `optimizations.md`): delay counters
 // per child occurrence (#1.2), the cost carried in the queue entry (#1.3), and the bucket queue
-// (#1.4). As it touches the whole e-graph anyway, its state is kept in arrays rather than hash maps
-// (unlike #3.1), and it uses the e-graph's parent lists rather than collecting its own, like
+// (#1.4), and its state is kept in arrays rather than hash maps (#1.5). As it touches the whole
+// e-graph anyway, it uses the e-graph's parent lists rather than collecting its own, like
 // `egg-worklist`.
 
 use std::iter;

@@ -27,9 +27,8 @@
 //   read per child and a sum, rather than a call to a generic `CostFunction`.
 // See also `optimizations.md`.
 //
-// Arrays the size of the e-graph are fine here, unlike in the A* and UCS extractors (see #3.1 in
-// `optimizations.md`): the worklist is seeded with every e-class, so the whole e-graph is touched
-// anyway. The result is filled in once at the end, rather than on every improvement.
+// The worklist is seeded with every e-class, so the whole e-graph is touched anyway. The chosen
+// e-nodes are kept directly in the `ExtractionResult`, which is an array indexed by e-class.
 
 use std::collections::VecDeque;
 use std::mem;
@@ -43,9 +42,9 @@ impl Extractor for EggWorklistExtractor {
     fn extract(&self, egraph: &EGraph, _roots: &[ClassIdx]) -> ExtractionResult {
         let num_classes = egraph.num_classes();
 
-        // `choices[c]` is e-class `c`'s chosen e-node, valid once `costs[c]` is set.
+        // An e-class has a chosen e-node in `result` exactly when `costs` has its cost.
         let mut costs: Vec<Option<Cost>> = vec![None; num_classes];
-        let mut choices: Vec<NodeIdx> = vec![0; num_classes];
+        let mut result = ExtractionResult::new(egraph);
         let mut queue: VecDeque<ClassIdx> = egraph.classes().collect();
         let mut queued: Vec<bool> = vec![true; num_classes];
 
@@ -73,7 +72,7 @@ impl Extractor for EggWorklistExtractor {
             };
             if costs[class as usize].is_none_or(|old| cost < old) {
                 costs[class as usize] = Some(cost);
-                choices[class as usize] = node;
+                result.choose(class, node);
                 // Like egg, a parent e-class is listed once per child occurrence. Its duplicates
                 // are skipped as already queued. (Deduplicating the parent e-classes up front was
                 // about 10% slower overall.)
@@ -86,12 +85,6 @@ impl Extractor for EggWorklistExtractor {
             }
         }
 
-        let mut result = ExtractionResult::new(egraph);
-        for class in egraph.classes() {
-            if costs[class as usize].is_some() {
-                result.choose(class, choices[class as usize]);
-            }
-        }
         result
     }
 }

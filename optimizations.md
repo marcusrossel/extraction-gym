@@ -52,9 +52,6 @@ The original A\* extractors looked each e-node up once and then referred to it b
 the `IndexMap`. This was by far the biggest win of the ablation study: it roughly halved the
 runtime. The indexed e-graph now does this for every extractor, and for e-classes too.
 
-Maps keyed by index are still hash maps rather than arrays, so that an extraction only pays for the
-part of the e-graph it explores (see #3.1).
-
 ### 1.2 Delay counters instead of child sets
 
 A branch e-node counts its unresolved child *occurrences*, not its distinct child e-classes, and is
@@ -91,6 +88,24 @@ There are two things to keep in mind when reading benchmark results:
   plateau of equal-cost entries first. Single `herbie` instances swing by 2–3× in either direction
   because of this, so outliers may come from tie order rather than from the algorithm.
 
+### 1.5 Dense arrays for per-extraction state
+
+All per-e-class state (top-down cost, resolved cost) and per-e-node state (delay counters, #1.2) is
+kept in arrays indexed by e-class and e-node, rather than in hash maps keyed by index. So is the
+result: `ExtractionResult` is an array of chosen e-nodes indexed by e-class. An e-node without a
+delay counter, which used to be absent from the map, has a counter of 0, which is also what the
+counter of an e-node that is done waiting drops to. Neither is decremented again.
+
+This costs time proportional to the whole e-graph on every extraction, as the arrays are allocated
+and initialized up front, even when only a small part of the e-graph is explored. It was dropped
+for that reason at first (see #3.1). Re-measured on the current code, it is faster on every suite:
+total time on all suites went down to 0.59× (two-phase A\*), 0.62× (interleaved A\*) and 0.50×
+(UCS). Per suite, the range is 0.36–0.95× for two-phase A\*, 0.48–1.04× for interleaved A\* (only
+`flexc` is about 4% slower, within noise) and 0.25–0.71× for UCS. The largest gains are on `egg`,
+`set_covering` and `maxsat`. Making only `ExtractionResult` an array was neutral (0.98–0.99×).
+As UCS gained the most, it is now further ahead of both A\* extractors than the ratios elsewhere in
+this note say.
+
 ## What `egg-worklist` does
 
 `egg-worklist` reproduces the extractor on egg's `main` branch. It is a FIFO worklist of e-classes,
@@ -102,12 +117,12 @@ That rules out #1.2, #1.3 and #1.4, which are part of how Dijkstra-style extract
 waits for all of its children, and e-classes are resolved cheapest first. What it does instead:
 
 - **Arrays per e-class.** Costs, chosen e-nodes and "already queued" flags are arrays indexed by
-  e-class, rather than hash maps and a hash set. Arrays the size of the e-graph are fine here,
-  unlike in #3.1: the worklist starts with every e-class, so `egg-worklist` touches the whole
-  e-graph anyway.
-- **Choices filled in at the end.** `ExtractionResult.choices` is filled once at the end instead of
-  on every improvement. Unlike #3.2, this needs no walk over the result, just one insert per
-  e-class.
+  e-class, rather than hash maps and a hash set, as in #1.5. The worklist starts with every
+  e-class, so `egg-worklist` touches the whole e-graph anyway.
+- **Choices kept in the result.** Since `ExtractionResult` is an array indexed by e-class (#1.5),
+  the chosen e-nodes are written to it directly on every improvement, instead of into a separate
+  array that is copied into the result at the end. Together with that array becoming the result,
+  this made `egg-worklist` about 11% faster in total (0.79–0.96× per suite).
 - **Parents as in egg.** A parent e-class is listed once per child occurrence, and duplicates are
   skipped as already queued. Deduplicating the parent e-classes up front was about 10% slower
   overall.
@@ -198,9 +213,9 @@ relative to it, as total time on the main suites.
 - **3.1 Dense arrays for per-node state.** Replacing the node-index hash map with an array was
   about 10% faster when most of the e-graph is explored. But allocating an array the size of the
   whole e-graph costs time proportional to the whole e-graph on every extraction, even when A\*
-  explores only a small part of it (`flexc` about 28% slower, `egg` about 45% slower). The rule
-  that follows: per-extraction state must stay proportional to what is explored, since that is
-  where A\*'s advantage comes from. Not re-measured.
+  explores only a small part of it (`flexc` about 28% slower, `egg` about 45% slower). This was
+  measured when e-nodes were still looked up by string id. Re-measured on the indexed e-graph, dense
+  arrays are faster on every suite, including `flexc` and `egg`, and are now used (#1.5).
 - **3.2 Building the result at the end.** Store the winning e-node per e-class and fill
   `ExtractionResult.choices` by walking from the root after the search. This saves inserts for
   e-classes that are not in the result. Originally, the final walk hashed a string per edge and was
@@ -221,7 +236,9 @@ relative to it, as total time on the main suites.
 
 - **Adopting #2.2 (self-loops):** a few lines per extractor, with large gains on small suites
   (`egg`, `diospyros`) and a total effect within noise.
-- **Re-measuring the rest** of the dropped ideas (#2.3, #2.4, #3.1, #3.3) on the current code.
+- **Re-measuring the rest** of the dropped ideas (#2.3, #2.4, #3.3) on the current code.
+- **Re-measuring the comparisons** between the extractors (in the sections on the indexed e-graph,
+  `egg-worklist`, `prio-queue` and the `-no-parents` variants) after #1.5.
 - **Why `egg-worklist` got slower on `constructed`** with the indexed e-graph. It is not the
   duplicate parent entries (deduplicating them recovered only a fraction), and not memory layout
   (`constructed`'s e-nodes are already grouped by e-class).
@@ -243,3 +260,7 @@ the re-measured ideas are newer (December 2026). They were measured on a Mac, no
 root of an e-graph extracted separately as in our comparison runs. The versions being compared
 alternated file by file. Single repetitions vary by 2–3% in total time, so differences of that size
 are noise. The current ratios between the four extractors come from a single such run.
+
+The figures for #1.5, the re-measured #3.1 and the `egg-worklist` result change (December 2026)
+were measured on Linux, not under `benchmode.py`, as the best of three runs per file over all
+suites, with each root extracted separately. The old and new versions alternated file by file.

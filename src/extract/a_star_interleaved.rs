@@ -12,8 +12,6 @@
 
 use std::iter;
 
-use rustc_hash::FxHashMap;
-
 use super::common::{node_cost, BucketQueue};
 use super::*;
 
@@ -22,9 +20,10 @@ enum Action {
     Assign(NodeIdx, Cost),
 }
 
+#[derive(Clone, Copy)]
 struct EqcState {
-    // The top-down cost by which the e-class was reached.
-    td_cost: Cost,
+    // The top-down cost by which the e-class was reached, or `None` if it was not reached.
+    td_cost: Option<Cost>,
     // The e-class' cost once it is resolved.
     cost: Option<Cost>,
 }
@@ -32,10 +31,12 @@ struct EqcState {
 struct InterleavedAStarExt<'a> {
     egraph: &'a EGraph,
     queue: BucketQueue<Action>,
-    // For each visited e-node which is still waiting for child e-classes to be resolved, the number
-    // of child occurrences which are unresolved (see the comment at the top of this file).
-    node_delay: FxHashMap<NodeIdx, u32>,
-    eqc_state: FxHashMap<ClassIdx, EqcState>,
+    // Indexed by `NodeIdx`. For each visited e-node which is still waiting for child e-classes to
+    // be resolved, the number of child occurrences which are unresolved (see the comment at the top
+    // of this file); 0 for all other e-nodes.
+    node_delay: Vec<u32>,
+    // Indexed by `ClassIdx`.
+    eqc_state: Vec<EqcState>,
     result: ExtractionResult,
 }
 
@@ -44,8 +45,14 @@ impl<'a> InterleavedAStarExt<'a> {
         InterleavedAStarExt {
             egraph,
             queue: BucketQueue::new(),
-            node_delay: Default::default(),
-            eqc_state: Default::default(),
+            node_delay: vec![0; egraph.num_nodes()],
+            eqc_state: vec![
+                EqcState {
+                    td_cost: None,
+                    cost: None,
+                };
+                egraph.num_classes()
+            ],
             result: ExtractionResult::new(egraph),
         }
     }
@@ -59,13 +66,7 @@ impl<'a> InterleavedAStarExt<'a> {
     }
 
     fn enqueue_visit_eqc(&mut self, eqc: ClassIdx, td_cost: Cost) {
-        self.eqc_state.insert(
-            eqc,
-            EqcState {
-                td_cost,
-                cost: None,
-            },
-        );
+        self.eqc_state[eqc as usize].td_cost = Some(td_cost);
         let egraph = self.egraph;
         for &node in egraph.nodes(eqc) {
             // Leaves get an assignment-action right away (see `a_star_interleaved.rs`).
@@ -85,16 +86,12 @@ impl<'a> InterleavedAStarExt<'a> {
         let mut delay = 0u32;
 
         for &child in egraph.children(node) {
-            match self.eqc_state.get(&child) {
-                Some(state) => {
-                    if state.cost.is_none() {
-                        delay += 1;
-                    }
-                }
-                None => {
-                    self.enqueue_visit_eqc(child, node_td_cost);
-                    delay += 1;
-                }
+            let state = self.eqc_state[child as usize];
+            if state.td_cost.is_none() {
+                self.enqueue_visit_eqc(child, node_td_cost);
+                delay += 1;
+            } else if state.cost.is_none() {
+                delay += 1;
             }
         }
 
@@ -105,7 +102,7 @@ impl<'a> InterleavedAStarExt<'a> {
                 td_cost + bottom_up_cost,
             );
         } else {
-            self.node_delay.insert(node, delay);
+            self.node_delay[node as usize] = delay;
         }
     }
 
@@ -115,7 +112,7 @@ impl<'a> InterleavedAStarExt<'a> {
         node_cost(
             self.egraph,
             node,
-            child_costs.map(|child| self.eqc_state[child].cost.unwrap()),
+            child_costs.map(|&child| self.eqc_state[child as usize].cost.unwrap()),
         )
     }
 
@@ -123,16 +120,17 @@ impl<'a> InterleavedAStarExt<'a> {
         let egraph = self.egraph;
         for &parent in egraph.parents(eqc) {
             // Parents which were not visited yet have no delay counter.
-            let Some(delay) = self.node_delay.get_mut(&parent) else {
+            let delay = &mut self.node_delay[parent as usize];
+            if *delay == 0 {
                 continue;
-            };
+            }
             *delay -= 1;
             if *delay == 0 {
-                let parent_eqc_state = &self.eqc_state[&egraph.class_of(parent)];
+                let parent_eqc_state = &self.eqc_state[egraph.class_of(parent) as usize];
                 if parent_eqc_state.cost.is_some() {
                     continue;
                 }
-                let td_cost = parent_eqc_state.td_cost;
+                let td_cost = parent_eqc_state.td_cost.unwrap();
                 let bottom_up_cost = self.bottom_up_cost(parent);
                 self.enqueue(
                     Action::Assign(parent, bottom_up_cost),
@@ -152,13 +150,14 @@ impl<'a> InterleavedAStarExt<'a> {
                 Action::Visit(node) | Action::Assign(node, _) => node,
             };
             let eqc = egraph.class_of(node);
-            let state = self.eqc_state.get_mut(&eqc).expect(BAD_PATH);
+            let state = &mut self.eqc_state[eqc as usize];
+            debug_assert!(state.td_cost.is_some(), "{BAD_PATH}");
             if state.cost.is_some() {
                 continue;
             }
             match action {
                 Action::Visit(node) => {
-                    let td_cost = state.td_cost;
+                    let td_cost = state.td_cost.unwrap();
                     self.visit_node(node, td_cost);
                 }
                 Action::Assign(_, resolved_cost) => {

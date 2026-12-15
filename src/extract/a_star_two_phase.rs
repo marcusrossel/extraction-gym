@@ -5,25 +5,26 @@
 
 use std::iter;
 
-use rustc_hash::FxHashMap;
-
 use super::common::{node_cost, BucketQueue};
 use super::*;
 
+#[derive(Clone, Copy)]
 struct EqcState {
-    // The top-down cost by which the e-class was reached.
-    td_cost: Cost,
+    // The top-down cost by which the e-class was reached, or `None` if it was not reached.
+    td_cost: Option<Cost>,
     // The e-class' cost once it is resolved.
     cost: Option<Cost>,
 }
 
 struct TwoPhaseAStarTopDownExtractor<'a> {
     egraph: &'a EGraph,
-    eqc_state: FxHashMap<ClassIdx, EqcState>,
-    // For each visited branch e-node, the number of child occurrences whose e-class is not resolved
-    // yet. The e-graph lists an e-node as a parent once per child occurrence, so resolving a child
+    // Indexed by `ClassIdx`.
+    eqc_state: Vec<EqcState>,
+    // Indexed by `NodeIdx`. For each visited branch e-node, the number of child occurrences whose
+    // e-class is not resolved yet; 0 for e-nodes which were not visited or are no longer waiting.
+    // The e-graph lists an e-node as a parent once per child occurrence, so resolving a child
     // e-class decrements the delay once for each time that e-class was counted.
-    node_delay: FxHashMap<NodeIdx, u32>,
+    node_delay: Vec<u32>,
     queue: BucketQueue<NodeIdx>,
     leaves: BucketQueue<(NodeIdx, Cost)>,
 }
@@ -32,21 +33,21 @@ impl<'a> TwoPhaseAStarTopDownExtractor<'a> {
     fn new(egraph: &'a EGraph) -> TwoPhaseAStarTopDownExtractor<'a> {
         TwoPhaseAStarTopDownExtractor {
             egraph,
-            eqc_state: Default::default(),
-            node_delay: Default::default(),
+            eqc_state: vec![
+                EqcState {
+                    td_cost: None,
+                    cost: None,
+                };
+                egraph.num_classes()
+            ],
+            node_delay: vec![0; egraph.num_nodes()],
             queue: BucketQueue::new(),
             leaves: BucketQueue::new(),
         }
     }
 
     fn enqueue_eqc(&mut self, eqc: ClassIdx, td_cost: Cost) {
-        self.eqc_state.insert(
-            eqc,
-            EqcState {
-                td_cost,
-                cost: None,
-            },
-        );
+        self.eqc_state[eqc as usize].td_cost = Some(td_cost);
         let egraph = self.egraph;
         for &node in egraph.nodes(eqc) {
             if egraph.is_leaf(node) {
@@ -60,7 +61,7 @@ impl<'a> TwoPhaseAStarTopDownExtractor<'a> {
 
     // Reaches `eqc` at the given top-down cost, unless it has been reached before.
     fn reach_eqc(&mut self, eqc: ClassIdx, td_cost: Cost) {
-        if !self.eqc_state.contains_key(&eqc) {
+        if self.eqc_state[eqc as usize].td_cost.is_none() {
             self.enqueue_eqc(eqc, td_cost);
         }
     }
@@ -70,7 +71,7 @@ impl<'a> TwoPhaseAStarTopDownExtractor<'a> {
         for &child in children {
             self.reach_eqc(child, td_cost);
         }
-        self.node_delay.insert(node, children.len() as u32);
+        self.node_delay[node as usize] = children.len() as u32;
     }
 
     fn run(&mut self, target: ClassIdx) {
@@ -84,8 +85,8 @@ impl<'a> TwoPhaseAStarTopDownExtractor<'a> {
 
 struct TwoPhaseAStarBottomUpExtractor<'a> {
     egraph: &'a EGraph,
-    eqc_state: FxHashMap<ClassIdx, EqcState>,
-    node_delay: FxHashMap<NodeIdx, u32>,
+    eqc_state: Vec<EqcState>,
+    node_delay: Vec<u32>,
     queue: BucketQueue<(NodeIdx, Cost)>,
     result: ExtractionResult,
 }
@@ -105,12 +106,13 @@ impl<'a> TwoPhaseAStarBottomUpExtractor<'a> {
         let egraph = self.egraph;
         for &parent in egraph.parents(eqc) {
             // Parents which were not visited have no delay counter.
-            let Some(delay) = self.node_delay.get_mut(&parent) else {
+            let delay = &mut self.node_delay[parent as usize];
+            if *delay == 0 {
                 continue;
-            };
+            }
             *delay -= 1;
             if *delay == 0 {
-                let parent_eqc_state = &self.eqc_state[&egraph.class_of(parent)];
+                let parent_eqc_state = &self.eqc_state[egraph.class_of(parent) as usize];
                 if parent_eqc_state.cost.is_some() {
                     continue;
                 }
@@ -118,10 +120,10 @@ impl<'a> TwoPhaseAStarBottomUpExtractor<'a> {
                 let bottom_up_cost = node_cost(
                     egraph,
                     parent,
-                    child_costs.map(|child| self.eqc_state[child].cost.unwrap()),
+                    child_costs.map(|&child| self.eqc_state[child as usize].cost.unwrap()),
                 );
                 self.queue.push(
-                    parent_eqc_state.td_cost + bottom_up_cost,
+                    parent_eqc_state.td_cost.unwrap() + bottom_up_cost,
                     (parent, bottom_up_cost),
                 );
             }
@@ -132,7 +134,8 @@ impl<'a> TwoPhaseAStarBottomUpExtractor<'a> {
         let egraph = self.egraph;
         while let Some((node, resolved_cost)) = self.queue.pop() {
             let eqc = egraph.class_of(node);
-            let state = self.eqc_state.get_mut(&eqc).expect(BAD_PATH);
+            let state = &mut self.eqc_state[eqc as usize];
+            debug_assert!(state.td_cost.is_some(), "{BAD_PATH}");
             if state.cost.is_some() {
                 continue;
             }
