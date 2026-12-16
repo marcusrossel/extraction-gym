@@ -10,6 +10,7 @@ pub mod a_star_two_phase;
 pub mod bottom_up;
 pub(crate) mod common;
 pub mod egg_worklist;
+pub mod egg_worklist_reach;
 mod egraph;
 pub mod faster_bottom_up;
 pub mod faster_greedy_dag;

@@ -54,6 +54,15 @@ fn extractors() -> IndexMap<&'static str, ExtractorDetail> {
             },
         ),
         (
+            "egg-worklist-reach",
+            ExtractorDetail {
+                extractor: extract::egg_worklist_reach::EggWorklistReachExtractor.boxed(),
+                optimal: Optimal::Tree,
+                use_for_bench: true,
+                single_root_only: false,
+            },
+        ),
+        (
             "faster-bottom-up",
             ExtractorDetail {
                 extractor: extract::faster_bottom_up::FasterBottomUpExtractor.boxed(),
