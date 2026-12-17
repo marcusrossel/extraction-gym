@@ -59,23 +59,6 @@ pub(crate) fn node_cost(
     egraph.cost(node) + child_costs.sum::<Cost>()
 }
 
-/// Whether an e-class has been resolved yet. As an e-class' parents are only needed at the moment
-/// it is assigned a minimal e-node, the two states are mutually exclusive.
-pub(crate) enum EqcStatus {
-    Parents(Vec<NodeIdx>),
-    Resolved(Cost),
-}
-
-impl EqcStatus {
-    #[inline]
-    pub fn resolved_cost(&self) -> Cost {
-        match self {
-            EqcStatus::Resolved(cost) => *cost,
-            EqcStatus::Parents(_) => panic!("Accessed the cost of an unresolved e-class."),
-        }
-    }
-}
-
 /** A data structure to maintain a queue of unique elements.
 
 Notably, insert/pop operations have O(1) expected amortized runtime complexity.

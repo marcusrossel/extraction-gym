@@ -107,11 +107,7 @@ impl Extractor for FasterGreedyDagExtractor {
         while let Some(node) = analysis_pending.pop() {
             let class = egraph.class_of(node);
             if egraph.children(node).iter().all(|c| costs.contains_key(c)) {
-                let lookup = costs.get(&class);
-                let mut prev_cost = INFINITY;
-                if lookup.is_some() {
-                    prev_cost = lookup.unwrap().total;
-                }
+                let prev_cost = costs.get(&class).map_or(INFINITY, |c| c.total);
 
                 let cost_set = Self::calculate_cost_set(egraph, node, &costs, prev_cost);
                 if cost_set.total < prev_cost {
