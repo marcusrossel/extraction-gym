@@ -26,6 +26,14 @@ DATA_DIR = REPO_ROOT / "data"
 OUTPUT_DIR = REPO_ROOT / "output"
 BENCHMODE_SCRIPT = REPO_ROOT / "scripts" / "benchmode.py"
 
+DEFAULT_EXTRACTORS: tuple[str, ...] = (
+    "egg-worklist",
+    "egg-worklist-reach",
+    "uniform-cost-search",
+    "a-star-two-phase",
+    "a-star-interleaved",
+)
+
 
 @dataclass(frozen=True)
 class BenchJob:
@@ -110,8 +118,8 @@ def run_job(job: BenchJob, *, single_root: bool, warmup: int, runs: int) -> None
 
 @dataclass(frozen=True)
 class BenchArgs:
-    extractors: Annotated[tuple[str, ...], tyro.conf.arg(aliases=("-e",))] = ()
-    """Extractors to benchmark (default: all reported by --extractor=print)."""
+    extractors: Annotated[tuple[str, ...], tyro.conf.arg(aliases=("-e",))] = DEFAULT_EXTRACTORS
+    """Extractors to benchmark (pass 'all' for all reported by --extractor=print)."""
 
     data: Annotated[tuple[Path, ...], tyro.conf.arg(aliases=("-d",))] = ()
     """Data files or directories to benchmark (default: data/)."""
@@ -122,8 +130,8 @@ class BenchArgs:
     features: str = ""
     """Comma-separated Cargo features to enable when building."""
 
-    single_root: bool = False
-    """Pass --single-root to extraction-gym."""
+    single_root: bool = True
+    """Pass --single-root to extraction-gym (required by single-root A* extractors)."""
 
     runs: int = 1
     """Measured runs per benchmark; median-time output is kept."""
@@ -135,9 +143,7 @@ class BenchArgs:
     """Run `cargo build --release` before benchmarking."""
 
     def to_cli_args(self, *, build: bool | None = None) -> list[str]:
-        argv: list[str] = []
-        if self.extractors:
-            argv.extend(["--extractors", *self.extractors])
+        argv: list[str] = ["--extractors", *(self.extractors or ("all",))]
         if self.data:
             argv.extend(["--data", *(str(p) for p in self.data)])
         argv.extend(["--out-dir", str(self.out_dir)])
@@ -157,7 +163,9 @@ def run_benchmarks(args: BenchArgs) -> None:
         sys.exit(f"error: binary not found at {BINARY_PATH} (run without --no-build)")
 
     available = list_extractors()
-    if args.extractors:
+    if not args.extractors or args.extractors == ("all",):
+        extractors = available
+    else:
         unknown = [e for e in args.extractors if e not in available]
         if unknown:
             print(
@@ -167,8 +175,6 @@ def run_benchmarks(args: BenchArgs) -> None:
             )
             sys.exit(2)
         extractors = list(dict.fromkeys(args.extractors))
-    else:
-        extractors = available
 
     data_files = collect_data_files(args.data)
     if not data_files:

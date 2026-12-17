@@ -14,6 +14,15 @@ import polars as pl
 REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 DEFAULT_OUTPUT_DIR: Path = REPO_ROOT / "output"
 
+# Default extractors focused on by benchmarking and analysis.
+DEFAULT_EXTRACTORS: tuple[str, ...] = (
+    "egg-worklist",
+    "egg-worklist-reach",
+    "uniform-cost-search",
+    "a-star-two-phase",
+    "a-star-interleaved",
+)
+
 # Extractors expected to produce identical optimal tree costs (matches Optimal::Tree in src/main.rs).
 TREE_EXTRACTORS: tuple[str, ...] = (
     "bottom-up",
@@ -22,11 +31,8 @@ TREE_EXTRACTORS: tuple[str, ...] = (
     "faster-bottom-up",
     "prio-queue",
     "uniform-cost-search",
-    "uniform-cost-search-no-parents",
     "a-star-two-phase",
-    "a-star-two-phase-no-parents",
     "a-star-interleaved",
-    "a-star-interleaved-no-parents",
 )
 
 STRUCTURE_FEATURES: dict[str, str] = {
